@@ -1,0 +1,44 @@
+name: build
+
+# 手動 (Actions タブの Run workflow) か、v で始まるタグを push した時だけ動く
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  app:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            targets: aarch64-apple-darwin,x86_64-apple-darwin
+            args: --target universal-apple-darwin --bundles dmg
+            output: target/universal-apple-darwin/release/bundle/dmg/*.dmg
+            name: KINKO-macOS
+          - os: windows-latest
+            targets: x86_64-pc-windows-msvc
+            args: --bundles nsis
+            output: target/release/bundle/nsis/*.exe
+            name: KINKO-Windows
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.targets }}
+      # 計算の正しさに関わるテスト。時間に左右される対戦のテストは手元で行う
+      - run: >-
+          cargo test --release --locked -p kinko-engine --lib --
+          cards:: icm:: persona:: preflop:: explain:: game:: quiz::
+      - run: npx --yes @tauri-apps/cli@2 build ${{ matrix.args }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.name }}
+          path: ${{ matrix.output }}
+          if-no-files-found: error

@@ -1,0 +1,139 @@
+/* 対戦中の卓。色・枠線・ボタンはメニュー画面 (style.css) と共通で、明暗の設定にも従う */
+body:has(#play.arena:not([hidden])) { grid-template-columns: 1fr; }
+body:has(#play.arena:not([hidden])) nav { display: none; }
+body.menu:has(#play.arena:not([hidden])) nav { display: flex; position: fixed; z-index: 8; inset: 49px auto 0 0; width: 190px; }
+:root { --back: #8ba197; --turn: #1d2522; --onturn: #fff; }
+@media (prefers-color-scheme: dark) { :root { --back: #56685f; --turn: #e6ebe8; --onturn: #171b19; } }
+#play.arena { padding: 0; display: grid; grid-template-rows: auto 1fr; overflow: hidden; height: 100vh; }
+.arena .bar { display: flex; align-items: center; gap: 14px; padding: 8px 12px; background: var(--panel); border-bottom: 1px solid var(--line); min-width: 0; }
+.arena .bar button, .arena .bar select { white-space: nowrap; }
+.arena .info { display: flex; gap: 12px; align-items: baseline; font-size: 13px; color: var(--dim); white-space: nowrap; }
+.arena .info b { color: var(--text); font-size: 14px; }
+.arena .note { background: none; padding: 0; display: flex; gap: 10px; align-items: center; font-size: 13px; min-width: 0; }
+.arena .note b { white-space: nowrap; }
+.arena .note span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.arena .tools { margin-left: auto; display: flex; gap: 6px; }
+.arena kbd { font: 600 11px/1 Consolas, Menlo, monospace; border: 1px solid currentColor; border-radius: 3px; padding: 2px 5px; opacity: .55; margin-left: 7px; }
+.arena .floor { display: flex; min-height: 0; }
+.arena .drawer { width: min(440px, 44vw); overflow: auto; padding: 18px; background: var(--panel); border-left: 1px solid var(--line); flex: none; }
+.stagebox { flex: 1; min-width: 0; position: relative; overflow: hidden; }
+.stage { position: absolute; left: 0; top: 0; width: 1200px; height: 700px; transform-origin: 0 0; font-variant-numeric: tabular-nums; user-select: none; }
+.stage > div, .people > *, .fx > * { position: absolute; }
+
+.cloth { left: 104px; top: 72px; width: 992px; height: 480px; border-radius: 240px; background: var(--felt); border: 1px solid var(--line); }
+
+/* カード: 面と裏を持ち、その場でめくれる */
+.card { position: relative; width: var(--w, 40px); height: calc(var(--w, 40px) * 1.4); perspective: 600px; }
+.card .turn { position: absolute; inset: 0; transform-style: preserve-3d; transform: rotateY(180deg); }
+.card.up .turn { transform: none; }
+.card .face, .card .rear { position: absolute; inset: 0; backface-visibility: hidden; -webkit-backface-visibility: hidden; border-radius: calc(var(--w, 40px) * .08); }
+.card .face { background: var(--card); border: 1px solid #b9c0bc; transition: opacity .2s; }
+.card .face b { position: absolute; left: 8%; top: 2%; font: 700 calc(var(--w, 40px) * .47)/1.1 Bahnschrift, "DIN Alternate", "Yu Gothic UI", sans-serif; letter-spacing: -.05em; }
+.card .face i { position: absolute; right: 7%; bottom: 0; font: normal calc(var(--w, 40px) * .66)/1.15 "Segoe UI Symbol", "Apple Symbols", sans-serif; }
+.card .rear { transform: rotateY(180deg); background: var(--back); border: calc(var(--w, 40px) * .06) solid var(--card); outline: 1px solid var(--line); outline-offset: -1px; }
+.card.key .face { outline: 3px solid var(--bet); outline-offset: 0; }
+.card.lose .face { opacity: .4; }
+
+.boardrow { inset: 0; pointer-events: none; }
+.boardrow .slot { position: absolute; width: 84px; height: 118px; transform: translate(-50%, -50%); border: 1px solid var(--line); border-radius: 7px; }
+.card.onboard { position: absolute; --w: 84px; transform: translate(-50%, -50%); }
+
+/* 額の表示は、ポット・ベット・移動中のどれも同じ札にする */
+.potbox .amount, .bet b { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; }
+.potbox { left: 600px; top: 190px; translate: -50% -50%; display: flex; align-items: flex-end; gap: 12px; }
+.potbox .amount { padding: 2px 16px 4px; text-align: center; line-height: 1.05; }
+.potbox small { display: block; font-size: 13px; color: var(--dim); padding-top: 3px; }
+.potbox b { font-size: 34px; }
+.potbox.empty { visibility: hidden; }
+.bet { translate: -50% -50%; display: flex; align-items: flex-end; gap: 10px; white-space: nowrap; }
+.bet b { font-size: 28px; line-height: 1.15; padding: 1px 12px; }
+.chips { display: inline-flex; align-items: flex-end; }
+.chips .col { position: relative; width: 48px; margin-left: -7px; } .chips .col:first-child { margin-left: 0; }
+.chips i { position: absolute; left: 0; width: 48px; height: 24px; border-radius: 50%; background: radial-gradient(closest-side, var(--chip) 58%, #fff 60% 68%, var(--chip) 70%); box-shadow: 0 6px 0 var(--side); }
+.v0 { --chip: #7d69ab; --side: #5b4b80; } .v1 { --chip: #4b9a6a; --side: #33704b; } .v2 { --chip: #c25560; --side: #8f3a43; } .v3 { --chip: #4f86bf; --side: #37618c; } .v4 { --chip: #8b9aa3; --side: #66737b; }
+.flying { display: flex; flex-direction: column; align-items: center; gap: 9px; z-index: 5; }
+.flying b { font-size: 27px; line-height: 1.1; background: var(--turn); color: var(--onturn); border-radius: 6px; padding: 2px 12px; }
+.streak { height: 6px; margin-top: -3px; transform-origin: 0 50%; border-radius: 3px; background: var(--bet); }
+
+.plaque { left: 600px; top: 384px; transform: translate(-50%, -50%); font-size: 18px; font-weight: 700; opacity: 0; transition: opacity .18s; white-space: nowrap; }
+.plaque.on { opacity: 1; }
+.plaque.win { font-size: 24px; }
+.odds { left: 600px; top: 420px; transform: translate(-50%, -50%); width: 470px; display: flex; align-items: center; gap: 10px; font-weight: 700; opacity: 0; white-space: nowrap; }
+.odds.on { opacity: 1; }
+.odds .meter { flex: 1; height: 12px; border-radius: 6px; background: var(--fold); overflow: hidden; }
+.odds .meter i { display: block; height: 100%; background: var(--bet); transition: width .35s ease-out; border-right: 2px solid var(--felt); }
+
+.people, .fx { inset: 0; }
+.fx { pointer-events: none; z-index: 6; }
+.stage .seat { width: 92px; height: 92px; margin: -46px 0 0 -46px; transform: none; padding: 0; border: 0; background: none; font-size: 14px; transition: none; }
+.emblem { position: absolute; inset: 8px; border-radius: 50%; background: var(--panel); border: 1px solid var(--line); display: flex; flex-direction: column; align-items: center; justify-content: center; line-height: 1.15; transition: background .12s, color .12s; }
+.emblem b { font-size: 21px; letter-spacing: .02em; } .emblem.long b { font-size: 15px; }
+.emblem small { font-size: 11px; opacity: .7; }
+.seat .stack { position: absolute; left: 50%; bottom: -17px; transform: translateX(-50%); background: var(--panel); border: 1px solid var(--line); border-radius: 5px; padding: 1px 9px; font-weight: 700; white-space: nowrap; z-index: 2; }
+.seat.acting .emblem { background: var(--turn); color: var(--onturn); border-color: var(--turn); }
+.seat.folded { opacity: 1; } .seat.folded .emblem, .seat.folded .stack { color: var(--dim); background: var(--felt); } .seat.folded .emblem b { opacity: .6; }
+.stage .seat.winner { box-shadow: none; }
+.seat.winner .emblem { background: var(--good); color: var(--panel); border-color: var(--good); }
+.tag { position: absolute; left: 50%; top: -15px; translate: -50% 0; font-size: 13px; font-weight: 700; color: #fff; padding: 2px 11px; border-radius: 4px; white-space: nowrap; z-index: 3; }
+.tag:empty { display: none; }
+.stage .tag.a-fold { background: var(--cell); color: var(--dim); font-weight: 600; }
+.stage .a-check, .stage .a-call, .stage .a-limp { background: var(--call); }
+.stage .a-bet, .stage .a-raise { background: var(--bet2); } .stage .a-allin { background: var(--allin); }
+.button { position: absolute; left: -3px; bottom: 8px; width: 24px; height: 24px; line-height: 22px; text-align: center; border-radius: 50%; background: var(--card); color: #1d2522; border: 1px solid #1d2522; font-weight: 700; font-size: 13px; z-index: 3; }
+.button.out { left: auto; right: -3px; }
+.role { position: absolute; top: 98px; transform: translateX(-50%); font-weight: 700; white-space: nowrap; font-size: 15px; }
+.hole { display: flex; gap: 3px; --w: 28px; transform: translate(-50%, -50%); transition: opacity .1s; z-index: 1; }
+.hole.gone { opacity: 0; }
+.hole.open { --w: 58px; z-index: 4; translate: var(--out) 0; }
+.hole.mine { --w: 100px; gap: 8px; }
+.hole.mine.gone { opacity: .35; }
+.units { position: absolute; left: 24px; top: 20px; display: flex; align-items: center; gap: 14px; color: var(--dim); font-size: 14px; }
+.units > div { display: flex; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }
+.units button { border: 0; border-radius: 0; padding: 4px 13px; font-size: 14px; }
+.units { flex-wrap: wrap; width: 480px; row-gap: 6px; }
+.units .rewind { border: 1px solid var(--line); border-radius: 6px; }
+.units > span { width: 100%; }
+.pad .where { display: flex; justify-content: space-between; gap: 14px; width: 100%; align-items: baseline; } .pad .where b { font-size: 17px; } .pad .where span { color: var(--dim); font-size: 14px; white-space: nowrap; }
+.pad input[type=range] { width: 100%; margin: 0; }
+.pad .check { font-size: 14px; }
+.pad .go.step { min-width: 0; width: 64px; padding: 0; }
+.gain { transform: translate(-50%, 0); font-size: 34px; font-weight: 800; color: var(--good); }
+.cut { left: 600px; top: 454px; transform: translate(-50%, -50%); background: var(--turn); color: var(--onturn); border-radius: 6px; padding: 6px 28px; font-size: 26px; font-weight: 700; white-space: nowrap; display: flex; gap: 16px; align-items: baseline; }
+.cut span { font-size: 22px; }
+
+/* 観察した傾向 */
+.hud { position: absolute; left: 50%; top: 122px; transform: translateX(-50%); width: 216px; background: var(--panel); border: 1px solid var(--dim); border-radius: 6px; padding: 9px 12px; text-align: left; font-size: 13px; opacity: 0; pointer-events: none; transition: opacity .12s; z-index: 7; }
+.seat:hover { z-index: 8; } .seat:hover .hud { opacity: 1; }
+.hud div { display: flex; gap: 6px; } .hud div b { margin-left: auto; } .hud small { color: var(--dim); }
+
+/* 操作盤 */
+.pad { right: 16px; bottom: 14px; width: 396px; display: flex; flex-direction: column; gap: 9px; align-items: flex-end; z-index: 4; }
+.pad .main { display: flex; gap: 9px; width: 100%; justify-content: flex-end; background: none; border: 0; }
+.pad .go, .pad .size { font-weight: 700; border-radius: 8px; transition: none; }
+.pad .go { height: 68px; flex: 2; max-width: 168px; font-size: 19px; }
+.pad .go.wide { flex: 3; max-width: 240px; }
+.pad .go.next { background: var(--text); color: var(--bg); border-color: var(--text); }
+.pad .go span { margin-left: 7px; font-size: 21px; }
+.pad .go.a-fold { background: var(--panel); }
+.pad .go.a-raise, .pad .go.a-allin, .pad .go.a-check, .pad .go.a-call, .pad .go.a-limp, .pad .size { color: #fff; border-color: transparent; }
+.pad .sizes { display: flex; gap: 8px; align-items: center; justify-content: flex-end; }
+.pad .sizes > span { font-weight: 700; color: var(--dim); margin-right: 3px; }
+.pad .size { min-width: 80px; height: 62px; padding: 0 10px; display: flex; flex-direction: column; align-items: center; justify-content: center; line-height: 1.15; position: relative; }
+.pad .size small { font-size: 12px; } .pad .size b { font-size: 21px; }
+.pad .size kbd { position: absolute; right: 3px; top: 3px; padding: 1px 3px; border: 0; opacity: .8; margin: 0; }
+.pad .go:hover, .pad .size:hover { outline: 2px solid var(--text); outline-offset: 1px; }
+.pad .wait { margin: 0 0 24px; color: var(--dim); }
+.outcome { display: flex; gap: 10px; align-items: baseline; } .outcome span { color: var(--dim); }
+.outcome b { font-size: 32px; line-height: 1; } .outcome .plus { color: var(--good); } .outcome .minus { color: var(--bad); }
+.grades { display: flex; gap: 6px; }
+.grades button { padding: 3px 9px; font-size: 14px; font-weight: 700; white-space: nowrap; } .grades small { display: block; font-weight: 400; color: var(--dim); font-size: 11px; }
+
+.trail { left: 18px; bottom: 16px; width: 330px; font-size: 13px; line-height: 1.75; }
+.trail p { margin: 0; display: flex; flex-wrap: wrap; gap: 2px 10px; align-items: center; } .trail b { color: var(--dim); font-weight: 600; }
+.stage .trail span { background: none; line-height: 1.5; } .stage .trail .a-fold { color: var(--dim); }
+.stage .trail .a-bet, .stage .trail .a-raise, .stage .trail .a-allin { font-weight: 700; }
+.mark { left: 270px; top: 480px; width: 260px; text-align: center; }
+.mark div { display: inline-flex; gap: 9px; align-items: baseline; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 4px 14px; }
+.mark b { font-size: 19px; }
+.secret { margin: 14px 0; border-top: 1px solid var(--line); padding-top: 10px; }
+.secret summary { cursor: pointer; font-weight: 600; }

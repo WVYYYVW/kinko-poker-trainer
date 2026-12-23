@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>KINKO</title>
+<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="table.css">
+</head>
+<body>
+<nav id="nav">
+  <strong>KINKO</strong>
+  <button data-page="play">対戦</button>
+  <button data-page="lessons">レッスン</button>
+  <button data-page="stats">成績と復習</button>
+  <button data-page="records">対戦の記録</button>
+  <button data-page="preflop">プリフロップ表</button>
+  <button data-page="solver">ソルバー</button>
+  <button data-page="terms">用語と基本</button>
+  <button data-page="how">計算のしくみ</button>
+  <small>学習用です。プレイ中の使用は、多くのポーカーサイトで禁止されています。</small>
+</nav>
+<main id="play"></main>
+<main id="lessons" hidden></main>
+<main id="stats" hidden></main>
+<main id="records" hidden></main>
+<main id="preflop" hidden></main>
+<main id="solver" hidden></main>
+<main id="terms" hidden></main>
+<main id="how" hidden></main>
+<div id="tip" role="tooltip" hidden></div>
+<div id="toast" role="status"></div>
+<script type="module" src="app.js"></script>
+</body>
+</html>

@@ -1,0 +1,14 @@
+[package]
+name = "kinko"
+version = "0.1.0"
+edition = "2021"
+description = "ポーカーの均衡戦略を学ぶための対戦・解析アプリ"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+kinko-engine = { path = "../engine" }
+serde = { version = "1", features = ["derive"] }
+tauri = { version = "2", features = [] }
+tauri-plugin-opener = "2"
