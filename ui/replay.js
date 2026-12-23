@@ -37,11 +37,13 @@ export function buildFrames(v) {
   if (v.result?.showdown) { open = true; snap('reveal'); }
   if (v.board.length > board) advance(v.board.length);
   if (v.result) {
-    const end = v.log.at(-1);
-    const winners = end.action === 'split' ? [...s].filter(([, x]) => !x.folded).map(([k]) => k) : [v.result.winner];
+    // 3 人以上のポットでは、額の違うポットを別々の人が取ることがある
+    const end = v.log.filter((e) => e.street === 'end');
+    const wins = end[0]?.action === 'split' ? new Map([...s].filter(([, x]) => !x.folded).map(([k], _, a) => [k, end[0].amount / a.length])) : new Map(end.map((e) => [e.pos, e.amount]));
+    const winners = [...wins.keys()].sort((a, b) => (b === v.result.winner) - (a === v.result.winner));
     for (const x of v.seats) s.get(x.pos).stack = x.stack;
     pot = 0;
-    snap('win', { winners, amount: end.amount / winners.length });
+    snap('win', { winners, wins });
   }
   return frames;
 }
@@ -55,3 +57,26 @@ export const TIME = {
   gather: [40, 190], board: [0, 230], reveal: [120, 800], win: [160, 1050],
 };
 export const SPEEDS = { slow: ['ゆっくり', 1.6], normal: ['標準', 1], fast: ['速い', 0.6], off: ['動きなし', 0] };
+
+/** 採点した判断ごとの、記録の中での位置。選択肢が 1 つで自動で進んだ行動は採点がないので飛ばす */
+export function judged(v) {
+  const out = [], raise = (a) => (a === 'allin' ? 'raise' : a);
+  v.log.forEach((e, i) => {
+    const r = v.records[out.length];
+    if (r && e.pos === r.pos && e.street === r.street && raise(e.action) === raise(r.choices[r.chosen].action)) out.push(i);
+  });
+  return out;
+}
+/** 採点しなかった判断 (v.loose) の、記録の中での位置 */
+export function loosed(v) {
+  const list = v.loose || [], out = [];
+  v.log.forEach((e, i) => { const x = list[out.length]; if (x && e.pos === x.pos && e.street === x.street && (e.action === x.action || e.action === 'allin' || x.action === 'allin')) out.push(i); });
+  return out;
+}
+/** 採点した判断と採点しなかった判断を、打った順に並べる。i = 判断の番号、l = 採点しなかった判断の番号 */
+export const decisions = (v) => [...judged(v).map((at, i) => ({ at, i, r: v.records[i] })), ...loosed(v).map((at, l) => ({ at, l, x: v.loose[l] }))].sort((a, b) => a.at - b.at);
+/** 採点しなかった理由 */
+export const whyLoose = (x) => (x.why === 'multi' ? `${x.players} 人が残るポットでした。均衡の計算は 2 人の勝負だけが対象なので、採点していません。` : '相手に主導権がある場面で、計算では先にチェックする形だけを扱います。比べる選択肢がないので、採点していません。');
+
+/** 判断ごとの、その直前の場面。見つからなければ -1 */
+export const momentsOf = (v, frames) => judged(v).map((i) => frames.findIndex((f) => f.i === i) - 1);

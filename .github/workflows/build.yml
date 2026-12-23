@@ -35,7 +35,7 @@ jobs:
       # 計算の正しさに関わるテスト。時間に左右される対戦のテストは手元で行う
       - run: >-
           cargo test --release --locked -p kinko-engine --lib --
-          cards:: icm:: persona:: preflop:: explain:: game:: quiz::
+          cards:: icm:: persona:: preflop:: explain:: game:: quiz:: multi::
       - run: npx --yes @tauri-apps/cli@2 build ${{ matrix.args }}
       - uses: actions/upload-artifact@v4
         with:

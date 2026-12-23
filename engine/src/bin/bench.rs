@@ -27,7 +27,7 @@ fn main() {
     } else {
         [[z(&[], &[60.0]), z(&[50.0], &[60.0])], [z(&[75.0], &[]), z(&[75.0], &[])], [z(&[75.0], &[]), z(&[75.0], &[])]]
     };
-    let cfg = TreeConfig { pot: 5.5, stack: 97.5, streets, max_bets: 2, allin_threshold: 0.67, donk: false, aggressor: Some(1), rake: 0.05, rake_cap: 3.0, icm: None, step: 0.0 };
+    let cfg = TreeConfig { pot: 5.5, stack: 97.5, streets, max_bets: 2, allin_threshold: 0.67, donk: false, aggressor: Some(1), rake: 0.05, rake_cap: 3.0, icm: None, step: 0.0, start: None };
     let mb = estimate_bytes([&oop, &ip], &board, &cfg).unwrap() / 1_000_000;
     let t = Instant::now();
     let mut g = Game::new([&oop, &ip], &board, &cfg).unwrap();

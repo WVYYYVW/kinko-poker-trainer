@@ -1,56 +1,165 @@
-import { el, store, pct, pc, STREET, GRADE, SEATS } from './common.js';
-import { recordView } from './play.js';
+/* 成績と復習。数字はすべてこの PC の中で集計する。
+   少ない回数の偏りを実力と呼ばないよう、平均には必ず「偶然でぶれる幅」を添え、幅で言えることだけを文にする */
+import { el, store, pct, pc, high, two, STREET, GRADE, SEATS, num, fail, toast, invoke } from './common.js';
+import { recordView, fold } from './study.js';
+import { mistakes, dump, load } from './record.js';
+import { band, gap, mean, share, spanStyle, spots, weakest, FEW } from './measure.js';
+import { dueCards, startDrill } from './drill.js';
+import { practice } from './play.js';
+import { startExam, openExam, results, unfinished } from './exam.js';
+import { withTerms } from './terms.js';
 
 const FORMAT = { ring: 'リング', sng: 'S&G', mtt: 'MTT' };
-let filter = 'all', opened = null;
+export const KINDS = { rfi: 'オープンの判断', vs_open: 'オープンに対して', vs_limp: 'リンプに対して', vs_iso: 'リンプした後のレイズに対して', vs_jam: 'オールインに対して', vs_3bet: '3ベットに対して', vs_4bet: '4ベットに対して', vs_5bet: '5ベットに対して', first: 'フロップ以降: 先にベットするか', facing: 'フロップ以降: ベットに対して' };
+let filter = 'all', opened = null, shown = 12, only = 'all', token = 0;
 
-/** ハンド終了時に各判断を記録する。詳細はミスだけ直近 60 件。redo = 巻き戻して打ち直したハンド */
+/** ハンド終了時に各判断を記録する。redo = 巻き戻して打ち直したハンド */
 export function save(v, rules, hinted, redo) {
   const rows = store.get('stats', []);
-  const review = store.get('review', []);
-  v.records.forEach((r, i) => {
-    const hint = hinted.has(`${v.hand_no}:${i}`);
-    rows.push({ f: rules.format, s: r.street, g: r.grade, l: +r.loss.toFixed(3), p: +r.pot.toFixed(1), o: r.pos, h: hint, k: r.situation, ...(redo && { r: 1 }) });
-    if (redo) return;
-    if (['inaccuracy', 'mistake', 'blunder'].includes(r.grade)) review.unshift({ ...r, format: rules.format, time: Date.now(), grid: r.grid.map((x) => +x.toFixed(2)), range: r.range.map((x) => +x.toFixed(2)) });
-  });
-  store.set('stats', rows.slice(-20000));
-  let n = 60;
-  while (n > 5 && !store.set('review', review.slice(0, n))) n -= 10;
+  // 計算の誤差で良し悪しを決められなかった判断は、成績に入れない
+  v.records.forEach((r, i) => r.grade !== 'unsure' && rows.push({ f: rules.format, m: rules.mode === 'real' ? 'r' : 'p', t: Date.now(), s: r.street, g: r.grade, l: +r.loss.toFixed(3), p: +r.pot.toFixed(1), o: r.pos, h: hinted.has(`${v.hand_no}:${i}`), k: r.situation, ...(r.facts?.kind && { c: r.facts.kind }), ...(redo && { r: 1 }) }));
+  let n = 20000;
+  while (n > 100 && !store.set('stats', rows.slice(-n))) n = Math.floor(n / 2);
 }
 
-function table(title, rows, by, names) {
-  const g = {};
-  for (const r of rows) (g[by(r)] ||= []).push(r);
-  return el('section', null, el('h2', null, title), el('table', null,
-    el('tr', null, ['', '判断数', '最善・良い', '平均 EV ロス (BB)', 'ポット比'].map((x) => el('th', null, x))),
-    Object.keys(names).filter((k) => g[k]).map((k) => {
-      const v = g[k];
-      const avg = (f) => v.reduce((s, r) => s + f(r), 0) / v.length;
-      return el('tr', null, el('td', null, names[k]), el('td', null, v.length), el('td', null, pct(avg((r) => r.g === 'best' || r.g === 'good'), 0)),
-        el('td', null, avg((r) => r.l).toFixed(2)), el('td', null, pct(avg((r) => r.l / Math.max(1, r.p)))));
-    })));
+/** 平均の損と、ぶれる幅の図 */
+export function spanBar(b, max) {
+  const s = spanStyle(b, max);
+  return el('span.span', { title: `平均 ${pct(b.mean)}、偶然でぶれる幅 ${pct(b.low)}〜${pct(b.high)}` }, el('i', { style: s.bar }), el('u', { style: s.dot }));
 }
+
+/** 場面ごとの表。rows = [{k, x}]、act(k) で行の右端に置くボタンを作る */
+export function spotTable(rows, names, act) {
+  const list = spots(rows), max = Math.max(0.03, ...list.filter((s) => s.n >= FEW).map((s) => s.high));
+  return el('div.spots' + (act ? '.act' : ''), null, el('div.head', null, ['', '判断', '平均の損', '偶然でぶれる幅', '損の内訳', act && ''].filter((x) => x !== null && x !== undefined).map((x) => el('span', null, x))),
+    list.map((s) => el('div' + (s.n < FEW ? '.few' : ''), null, el('span', null, names[s.k] ?? s.k), el('span', null, s.n), s.n < FEW ? [el('span.dim', null, '—'), el('span.dim', null, `あと ${FEW - s.n} 回で表示`)] : [el('span', null, pct(s.mean)), spanBar(s, max)], el('span', null, pct(s.part, 0)), act && el('span', null, act(s.k)))));
+}
+
+/** 直近の調子。100 判断ずつの平均と幅 */
+function trend(rows) {
+  const x = rows.map((r) => share(r.l, r.p)), size = x.length >= 1200 ? 200 : 100, n = Math.floor(x.length / size);
+  if (n < 2) return el('p.dim', null, `あと ${200 - x.length} 回の判断で、上達の推移を表示します。今は ${x.length} 回です。`);
+  const parts = Array.from({ length: Math.min(n, 12) }, (_, i) => { const end = x.length - (Math.min(n, 12) - 1 - i) * size; return { ...band(x.slice(end - size, end)), end }; });
+  const last = x.slice(-300), before = x.slice(-1200, -300), g = before.length >= 200 ? gap(last, before) : null;
+  const max = Math.max(...parts.map((p) => p.high), 0.02), W = 640, H = 190, L = 46, B = 26, w = (W - L) / parts.length, y = (v) => 10 + (1 - v / max) * (H - B - 10);
+  const svg = (t, a, ...k) => { const e = document.createElementNS('http://www.w3.org/2000/svg', t); for (const [n, v] of Object.entries(a)) e.setAttribute(n, v); e.append(...k); return e; };
+  const read = el('p.read', null, 'グラフの点にカーソルを置くと、その 100 判断の数字が出ます。'.replace('100', size));
+  const at = (i) => L + w * (i + 0.5);
+  const ticks = [0, max / 2, max];
+  const chart = svg('svg', { viewBox: `0 0 ${W} ${H}`, role: 'img', 'aria-label': `平均の損の推移。最初 ${pct(parts[0].mean)}、最後 ${pct(parts.at(-1).mean)}` },
+    ...ticks.flatMap((v) => [svg('line', { class: 'rule', x1: L, x2: W, y1: y(v), y2: y(v) }), svg('text', { x: L - 6, y: y(v) + 4, 'text-anchor': 'end' }, pct(v))]),
+    ...parts.map((p, i) => svg('rect', { class: 'span', x: at(i) - 5, width: 10, y: y(p.high), height: Math.max(2, y(p.low) - y(p.high)), rx: 4 })),
+    svg('polyline', { class: 'line', points: parts.map((p, i) => `${at(i)},${y(p.mean)}`).join(' ') }),
+    ...parts.flatMap((p, i) => [svg('circle', { class: 'now', cx: at(i), cy: y(p.mean), r: 4.5 })]),
+    svg('text', { x: at(0), y: H - 6, 'text-anchor': 'middle' }, '古い'), svg('text', { x: at(parts.length - 1), y: H - 6, 'text-anchor': 'middle' }, '新しい'),
+    ...parts.map((p, i) => { const r = svg('rect', { x: L + w * i, width: w, y: 0, height: H, fill: 'transparent' }); r.addEventListener('mouseenter', () => { read.textContent = `${i === parts.length - 1 ? '直近' : `${(parts.length - 1 - i) * size + 1}〜${(parts.length - i) * size} 回前`}の ${size} 判断: 平均の損はポットの ${pct(p.mean)} (偶然でぶれる幅 ${pct(p.low)}〜${pct(p.high)})`; }); return r; }));
+  return el('div.flow', null, el('p', null, !g ? '前の成績と比べるには、あと少し判断数が要ります。' : Math.abs(g.z) < 2 ? '直近 300 回の損は、それまでと比べて「変わった」とは言えません。差は偶然でも起きる大きさです。' : g.d < 0 ? `上達しています。直近 300 回の平均の損は ${pct(mean(last))} で、それまでの ${pct(mean(before))} よりはっきり減りました。` : `直近 300 回の平均の損は ${pct(mean(last))} で、それまでの ${pct(mean(before))} よりはっきり増えています。形式や相手を変えたなら、その影響もあります。`),
+    chart, read, el('p.dim', null, `点は ${size} 判断ごとの平均の損 (低いほど良い)、縦の帯は偶然でぶれる幅です。`));
+}
+
+/** 苦手な場面を実戦形式で練習する */
+export const drillFor = (k, cards = []) => {
+  const post = k === 'first' || k === 'facing';
+  // 損をした対戦と同じ深さ・アンティ・オープンの額で練習する (賞金の計算は入れない)
+  const from = cards.filter((x) => x.r.situation === k).sort((a, b) => b.time - a.time)[0]?.rules;
+  const same = from ? Object.fromEntries(['stack', 'ante', 'bb_ante', 'open', 'raise', 'chip'].map((n) => [n, from[n]]).filter((x) => x[1] !== undefined)) : {};
+  if (from && from.format !== 'ring') Object.assign(same, { rake: 0 });
+  document.dispatchEvent(new CustomEvent('goto', { detail: 'play' }));
+  practice({ focus: post ? 'postflop' : k, ...same, ...((k === 'vs_limp' || k === 'vs_iso') && same.open !== 1 ? { open: 1, raise: 2.5 } : {}) }, { title: `特訓: ${KINDS[k]}`, focus: `${post ? 'フロップから始めます。' : 'この場面だけを配ります。'}${from ? `損をした対戦と同じ ${num(from.stack)}BB です。` : ''}`, back: 'stats' });
+};
 
 export function initStats(root) {
-  const all = store.get('stats', []);
-  const review = store.get('review', []);
-  const ok = (f) => filter === 'all' || f === filter;
+  const id = ++token, all = store.get('stats', []), ok = (f) => filter === 'all' || f === filter;
   // ヒントを見た判断と、巻き戻して打ち直した判断は、実力の集計に含めない
-  const rows = all.filter((r) => ok(r.f) && !r.h && !r.r);
-  const hints = all.filter((r) => ok(r.f) && r.h).length;
-  const redos = all.filter((r) => ok(r.f) && r.r).length;
-  const list = review.filter((r) => ok(r.format));
-  const kinds = { rfi: 'オープンの判断', vs_open: 'オープンに対して', vs_limp: 'リンプに対して', vs_iso: 'リンプした後のレイズに対して', vs_jam: 'オールインに対して', vs_3bet: '3ベットに対して', vs_4bet: '4ベットに対して', vs_5bet: '5ベットに対して', first: 'フロップ以降: 先にベットするか', facing: 'フロップ以降: ベットに対して' };
-  root.replaceChildren(el('h1', null, '成績と復習'),
-    el('div.row', null, Object.entries({ all: 'すべて', ...FORMAT }).map(([k, t]) => el('button', { 'aria-pressed': String(k === filter), onclick: () => { filter = k; opened = null; initStats(root); } }, t))),
-    !all.length ? el('p.dim', null, '対戦すると、判断ごとの成績がここに集まります。') : el('div.split', { style: 'margin-top:16px' },
-      el('div.panel', null,
-        table('ストリート別', rows, (r) => r.s, STREET), table('場面別', rows, (r) => r.k, kinds), table('席別', rows, (r) => r.o, SEATS),
-        el('p.dim', null, `${hints ? `ヒントを見た ${hints} 件は除いています。` : ''}${redos ? `巻き戻して打ち直した ${redos} 件も除いています。` : ''}判断数が少ないうちは偶然の偏りが大きいので、目安として見てください。`)),
-      el('div.panel', null, el('h2', null, `復習するミス (直近 ${list.length} 件)`),
-        opened ? el('div', null, el('button', { onclick: () => { opened = null; initStats(root); } }, '一覧に戻る'), recordView(opened))
-          : list.length ? el('div', null, list.map((r) => el('button', { style: 'display:flex;gap:8px;width:100%;margin:4px 0;align-items:center', onclick: () => { opened = r; initStats(root); } },
-            el('span.' + r.grade, null, GRADE[r.grade]), STREET[r.street], el('span', null, r.cards.map((c) => pc(c))), el('span.dim', { style: 'margin-left:auto' }, `-${r.loss.toFixed(2)}BB`))))
-            : el('p.dim', null, 'まだミスの記録はありません。'))));
+  const rows = all.filter((r) => ok(r.f) && !r.h && !r.r), hints = all.filter((r) => ok(r.f) && r.h).length, redos = all.filter((r) => ok(r.f) && r.r).length;
+  const again = () => initStats(root), reads = store.get('reads', { n: 0, ok: 0 });
+  const keep = (k) => rows.map((r) => ({ k: r[k], x: share(r.l, r.p) })).filter((r) => r.k !== undefined);
+  const by = keep('k'), weak = weakest(by), total = band(by.map((r) => r.x)), drill = el('section.panel.lead'), list = el('section.panel');
+  const go = (k) => el('button', { onclick: () => drillFor(k, seen) }, '練習');
+  let seen = [];
+  root.replaceChildren(...[el('div.row', { style: 'justify-content:space-between' }, el('h1', { style: 'margin:0' }, '成績と復習'),
+    el('div.row', null, Object.entries({ all: 'すべて', ...FORMAT }).map(([k, t]) => el('button', { 'aria-pressed': String(k === filter), onclick: () => { filter = k; opened = null; again(); } }, t)))),
+  !all.length && el('div.panel', { style: 'margin-top:16px;max-width:720px' }, el('h2', null, 'まだ成績がありません'), el('p', null, '対戦すると、判断ごとの成績と、復習する場面がここに集まります。'), el('div.row', null, el('button.main', { onclick: () => document.dispatchEvent(new CustomEvent('goto', { detail: 'play' })) }, '対戦を始める'))),
+  all.length > 0 && el('div.leads', null, drill,
+    el('section.panel.lead', null, el('h2', null, '直すと一番効く場面'), weak ? [el('p', null, el('b', null, KINDS[weak.k])), el('p', null, `ほかの場面より、損がはっきり大きくなっています。平均の損はポットの ${pct(weak.mean)} で、損全体の ${pct(weak.part, 0)} を占めます。`), el('button.main', { onclick: () => drillFor(weak.k, seen) }, 'この場面を練習')]
+      : el('p.dim', null, rows.length < 60 ? `判断が ${rows.length} 回では、まだ決められません。60 回を超えた頃から見えてきます。` : 'ほかよりはっきり損が大きい場面は、今のところありません。差があっても、偶然で説明できる範囲です。')),
+    el('section.panel.lead', null, el('h2', null, '全体の成績'), rows.length ? [el('p', null, el('b.figure', null, pct(total.mean)), withTerms(' 平均の損 (ポットに対する割合)')), el('p.dim', null, `${rows.length} 回の判断。偶然でぶれる幅は ${pct(total.low)}〜${pct(total.high)}。1% 未満なら均衡にかなり近い打ち方です。`), reads.n > 0 && el('p.dim', null, `相手の性格を当てたのは、${reads.n} 人中 ${reads.ok} 人。あてずっぽうなら ${(reads.n / 6).toFixed(1)} 人ぐらいです。`)] : el('p.dim', null, 'この形式の成績はまだありません。'))),
+  all.length > 0 && list,
+  rows.length > 0 && el('section.panel', null, el('h2', null, '場面別'), el('p.dim', null, '損の大きい順です。帯が偶然でぶれる幅で、帯が重なっている場面どうしは、どちらが苦手とも言えません。'), spotTable(by, KINDS, (k) => go(k)),
+    fold('trend', '上達の推移', () => trend(rows)),
+    fold('streets', 'ストリート別', () => spotTable(keep('s'), STREET)), fold('seats', '席別', () => spotTable(keep('o'), SEATS)),
+    fold('hands', '手の種類別 (フロップ以降)', () => { const v = keep('c'); return v.length ? spotTable(v, {}) : el('p.dim', null, 'この版で対戦した分から集計します。'); }),
+    (hints || redos) > 0 && el('p.dim', null, `${hints ? `ヒントを見た ${hints} 件` : ''}${hints && redos ? 'と、' : ''}${redos ? `巻き戻して打ち直した ${redos} 件` : ''}は除いています。`)),
+  exams(root, again), backup(root)].filter(Boolean));
+
+  if (!all.length) return;
+  drill.append(el('h2', null, '復習ドリル'), el('p.dim', null, '記録を読んでいます…'));
+  list.append(el('h2', null, '見直す判断'), el('p.dim', null, '記録を読んでいます…'));
+  mistakes().then((v) => {
+    if (id !== token) return;
+    const cards = seen = v.filter((x) => ok(x.rules.format)), { all: n, due, done } = dueCards(cards);
+    drill.replaceChildren(...[el('h2', null, '復習ドリル'), el('p', null, due.length ? `今日の問題は ${due.length} 問です。` : n ? '今日の分は終わりました。' : cards.length ? '損の小さい判断だけなので、出題するものはありません。' : 'まだ問題がありません。'),
+      el('p.dim', null, n ? `前に損をした場面を、答えを伏せてもう一度解きます。間をあけて出し直します (全 ${n} 問、卒業 ${done} 問)。` : '損をした判断が出ると、同じ場面を問題として出します。'), due.length > 0 && el('button.main', { onclick: () => { opened = null; startDrill(root, cards, again); } }, `始める (${Math.min(10, due.length)} 問)`)].filter(Boolean));
+    reviewList(list, cards);
+  }, (e) => { if (id === token) { drill.replaceChildren(el('h2', null, '復習ドリル'), el('p', null, '記録を読めませんでした。')); list.replaceChildren(el('h2', null, '見直す判断'), el('p', null, '記録を読めませんでした。')); fail(e); } });
+}
+
+/** 損をした判断の一覧。押すと右に分析が出る */
+function reviewList(box, cards) {
+  const v = cards.filter((x) => only === 'all' || x.r.situation === only), kinds = Object.keys(KINDS).filter((k) => cards.some((x) => x.r.situation === k)), again = () => reviewList(box, cards);
+  const now = v.find((x) => x.key === opened);
+  const day = (t) => new Date(t).toLocaleDateString('ja-JP', { month: 'numeric', day: 'numeric' });
+  box.replaceChildren(el('div.row', { style: 'justify-content:space-between' }, el('h2', { style: 'margin:0' }, `見直す判断 (${v.length} 件)`),
+    kinds.length > 1 && el('select', { 'aria-label': '場面で絞り込む', onchange: (e) => { only = e.target.value; opened = null; shown = 12; again(); } }, el('option', { value: 'all' }, 'すべての場面'), kinds.map((k) => el('option', { value: k, selected: k === only }, KINDS[k])))),
+  ...(v.length ? [el('div.review' + (now ? '.open' : ''), null, el('div', null, v.slice(0, Math.max(shown, now ? v.indexOf(now) + 1 : 0)).map((x) => el('button', { 'aria-pressed': String(x.key === opened), onclick: () => { opened = x.key === opened ? null : x.key; again(); } },
+    el('b.' + x.r.grade, null, GRADE[x.r.grade]), el('span', null, high(x.r.cards).map((c) => pc(c))), el('span', null, `${STREET[x.r.street]}`), el('span.dim', null, day(x.time)), el('b', null, `損 ${two(x.r.loss)}BB`))),
+    v.length > shown && el('button', { onclick: () => { shown += 24; again(); } }, `さらに表示 (残り ${v.length - shown} 件)`)),
+    now && el('div', null, el('div.row', { style: 'justify-content:space-between' }, el('button', { onclick: () => document.dispatchEvent(new CustomEvent('review', { detail: { match: now.match, seq: now.seq, records: true, mode: now.rules.mode } })) }, 'このハンドを卓で見る'), el('button', { onclick: () => { opened = null; again(); } }, '閉じる')), recordView(now.r)))]
+    : [el('p.dim', null, '「不正確」以下の判断は、まだありません。')]));
+}
+
+/** 実力テストの入口と、これまでの点 */
+function exams(root, again) {
+  const v = results(), now = unfinished(), day = (t) => new Date(t).toLocaleDateString('ja-JP');
+  return el('section.panel', null, el('h2', null, '実力テスト'), el('p', null, '40 問を、採点を伏せたまま続けて解きます。毎回同じ難しさなので、前の自分と点を比べられます。15 分ほどで、途中でやめても続きから解けます。'),
+    el('div.row', null, el('button', { onclick: () => startExam(root, again) }, now ? `続きから解く (${now.picks.length} / 40)` : v.length ? 'もう一度受ける' : '受ける')),
+    v.length > 0 && el('table', { style: 'max-width:640px;margin-top:12px' }, el('tr', null, ['日付', '点', 'ぶれる幅', ''].map((t) => el('th', null, t))), v.map((x, k) => el('tr', null, el('td', null, day(x.t)), el('td', null, el('b', null, x.score.toFixed(0))), el('td', null, `${x.low.toFixed(0)}〜${Math.min(100, x.high).toFixed(0)}`.replace(/-/g, '−')), el('td', null, el('button.link', { onclick: () => openExam(root, k, again) }, '答え合わせを見る')))).reverse()));
+}
+
+// ---- バックアップ
+const KEEP = ['stats', 'lessons', 'presets', 'drill', 'premiss', 'rules', 'rules_real', 'reads', 'exams', 'guessed'];
+function backup(root) {
+  const box = el('div'), file = el('input', { type: 'file', accept: '.json,application/json', hidden: true, onchange: () => { const f = file.files[0]; file.value = ''; if (f) read(f); } });
+  async function read(f) {
+    try {
+      const d = JSON.parse(await f.text().catch(() => { throw new Error('ファイルを読めませんでした'); }));
+      if (d?.app !== 'KINKO' || d.version !== 1 || !d.store || !d.records || !['matches', 'index', 'views'].every((n) => Array.isArray(d.records[n])) || (d.store.stats && !Array.isArray(d.store.stats))) throw new Error('KINKO のバックアップではありません');
+      const back = async (replace) => {
+        try {
+          await load(d.records, replace);
+          for (const k of KEEP) {
+            if (d.store[k] === undefined) continue;
+            const now = store.get(k, null);
+            // 足す時は、同じ判断を 2 回数えないよう、時刻と中身が同じものを除く
+            const sum = replace || now === null ? d.store[k] : k === 'stats' ? [...new Map([...now, ...d.store[k]].map((r, i) => [r.t ? JSON.stringify(r) : `${i}`, r])).values()] : k === 'exams' ? [...now, ...d.store[k].filter((x) => !now.some((y) => y.t === x.t))].sort((a, b) => a.t - b.t) : Array.isArray(now) ? [...now, ...d.store[k].filter((x) => !now.some((y) => y.name === x.name))] : { ...d.store[k], ...now };
+            store.set(k, sum);
+          }
+          toast('バックアップから戻しました'); initStats(root); box.scrollIntoView();
+        } catch (e) { fail(e); }
+      };
+      box.replaceChildren(el('div.note', null, el('p', null, el('b', null, `${new Date(d.time).toLocaleString('ja-JP')} のバックアップ`), `　対戦 ${d.records.matches.length} 回、ハンド ${d.records.index.length} 件、判断 ${(d.store.stats || []).length} 件`),
+        el('p', null, '今の記録に足すか、今の記録を消して入れ替えるかを選んでください。'),
+        el('div.row', null, el('button.main', { onclick: () => back(false) }, '今の記録に足す'), el('button.danger', { onclick: (e) => { if (e.target.dataset.sure) return back(true); e.target.dataset.sure = 1; e.target.textContent = 'もう一度押すと、今の記録を消して入れ替えます'; } }, '入れ替える'), el('button', { onclick: () => box.replaceChildren() }, 'やめる'))));
+    } catch (e) { fail(e instanceof SyntaxError ? 'ファイルの中身を読み取れません' : e); }
+  }
+  const write = async (e) => {
+    const b = e.target; b.disabled = true;
+    try {
+      const data = { app: 'KINKO', version: 1, time: Date.now(), store: Object.fromEntries(KEEP.map((k) => [k, store.get(k, undefined)]).filter((x) => x[1] !== undefined && x[1] !== null)), records: await dump() };
+      const to = await invoke('save_backup', { text: JSON.stringify(data), day: new Date().toLocaleDateString('sv-SE').replaceAll('-', '') });
+      box.replaceChildren(el('p.note', null, `「ダウンロード」フォルダに ${to} を保存しました。`));
+    } catch (x) { fail(x); } finally { b.disabled = false; }
+  };
+  return el('section.panel', null, fold('backup', '記録のバックアップ', () => [el('p', null, '成績・対戦の記録・レッスンの進み具合・プリセットを、1 つのファイルに書き出します。PC を替える時や、念のための控えに使えます。'), el('p.dim', null, 'ファイルはこの PC に保存するだけで、どこにも送りません。相手の性格など、対戦の答えも含まれます。'),
+    el('div.row', null, el('button.main', { onclick: write }, 'バックアップを保存'), el('button', { onclick: () => file.click() }, 'バックアップから戻す'), file), box]));
 }

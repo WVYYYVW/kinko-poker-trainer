@@ -94,7 +94,7 @@ fn toy() -> &'static Game {
             rake: 0.0,
             rake_cap: 0.0,
             icm: None,
-            step: 0.0,
+            step: 0.0, start: None,
         };
         let mut g = Game::new([&r(&["KK"]), &r(&["AA", "QQ"])], &parse_cards("3c3d3h2c2d").unwrap(), &cfg).expect("固定の条件");
         (0..1000).for_each(|_| g.step());
@@ -103,7 +103,7 @@ fn toy() -> &'static Game {
 }
 
 fn btn_equity(open: &[f32], call: &[f32], b: &[Card]) -> Result<f32, String> {
-    let cfg = TreeConfig { pot: 5.5, stack: 97.5, streets: Default::default(), max_bets: 1, allin_threshold: 0.67, donk: true, aggressor: None, rake: 0.0, rake_cap: 0.0, icm: None, step: 0.0 };
+    let cfg = TreeConfig { pot: 5.5, stack: 97.5, streets: Default::default(), max_bets: 1, allin_threshold: 0.67, donk: true, aggressor: None, rake: 0.0, rake_cap: 0.0, icm: None, step: 0.0, start: None };
     let i = Game::new([call, open], b, &cfg)?.query(&[])?;
     let (a, w) = i.hands[1].iter().fold((0.0, 0.0), |(a, w), h| (a + h.weight * h.matchups * h.equity, w + h.weight * h.matchups));
     Ok(a / w)
@@ -250,7 +250,7 @@ fn attempt(kind: &str, r: &mut Rng) -> Result<Option<Quiz>, String> {
             let ev = c.ev[act * 169 + h];
             // どちらとも言えない手と、明らかなゴミ手は出さない
             let raise = r.below(2) == 1;
-            if ev.abs() < 0.08 || (ev > 0.0) != raise || ev < -0.8 {
+            if ev.abs() < 0.12 || (ev > 0.0) != raise || ev < -0.8 {
                 return Ok(None);
             }
             Some(Quiz {
@@ -280,7 +280,7 @@ fn attempt(kind: &str, r: &mut Rng) -> Result<Option<Quiz>, String> {
             let mut o = [0, 1, 2];
             o.sort_by(|&a, &b| ev[b].total_cmp(&ev[a]));
             let want = r.below(3);
-            if o[0] != want || ev[o[0]] - ev[o[1]] < 0.12 || (want == 0 && ev[o[1]] < -1.2) {
+            if o[0] != want || ev[o[0]] - ev[o[1]] < 0.2 || (want == 0 && ev[o[1]] < -1.2) {
                 return Ok(None);
             }
             Some(Quiz {

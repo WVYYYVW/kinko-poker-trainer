@@ -18,14 +18,72 @@ pub enum Verdict {
 
 #[derive(Clone, Debug, Serialize)]
 pub struct Check {
+    /// 画面で平易な文に直すための種類。数字は values、対象の行動は action (選択肢の番号)
+    pub id: &'static str,
+    pub action: Option<usize>,
+    pub values: Vec<f32>,
     pub claim: String,
     pub verdict: Verdict,
     pub detail: String,
 }
 
+/// 名前と割合。割合の合計は 1 (1% 未満は省く)
+type Parts = Vec<(&'static str, f32)>;
+
+/// 手の種類か勝率帯でまとめた、レンジの一部
+#[derive(Clone, Debug, Serialize)]
+pub struct Group {
+    pub name: String,
+    /// 自分のレンジに占める割合と、相手のレンジに占める割合
+    pub mine: f32,
+    pub foe: f32,
+    /// この中での行動の割合
+    pub play: Vec<f32>,
+    /// 今の手がここに入るか
+    pub own: bool,
+}
+
+/// 自分の行動に対する、均衡どおりの相手の応じ方 (自分の手札が消すカードは除く)
+#[derive(Clone, Debug, Serialize)]
+pub struct Reply {
+    /// 自分の行動の番号
+    pub action: usize,
+    /// 応じる席 (プリフロップで最初に参加する時は、後ろの席ごとに 1 つ)
+    pub seat: Option<usize>,
+    /// 相手の行動の名前・額・割合
+    pub mix: Vec<(&'static str, f32, f32)>,
+    /// 降りるだけで得になる境目
+    pub need: Option<f32>,
+    /// 受けられた時の勝率
+    pub called: Option<f32>,
+    pub callers: Parts,
+    pub folders: Parts,
+}
+
+/// 分析画面に出す、判断の材料
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct Facts {
+    /// 自分の手の種類
+    pub kind: Option<&'static str>,
+    /// 相手のレンジに対する勝率
+    pub equity: Option<f32>,
+    /// 差とみなせる目安 (BB)
+    pub margin: f32,
+    /// 相手のレンジ (13×13) と、手の種類の内訳
+    pub foe: Vec<f32>,
+    pub foe_parts: Parts,
+    pub kinds: Vec<Group>,
+    pub bands: Vec<Group>,
+    pub replies: Vec<Reply>,
+    /// 13×13 のハンドごとの EV [行動 * 169 + ハンド] と勝率
+    pub evs: Vec<f32>,
+    pub eqs: Vec<f32>,
+}
+
 #[derive(Clone, Debug, Serialize)]
 pub struct Explain {
     pub checks: Vec<Check>,
+    pub facts: Facts,
     /// Claude に渡す全文
     pub prompt: String,
 }
@@ -193,18 +251,164 @@ pub fn matchup(board: &[Card], hero: [Card; 2], opp: &Weighted) -> Option<f32> {
 }
 
 /// 手の種類ごとの割合を多い順に
-fn breakdown(range: &Weighted, board: &[Card], hero: [Card; 2]) -> String {
+fn parts(range: &Weighted, board: &[Card], hero: [Card; 2]) -> Parts {
     let mut m: BTreeMap<usize, f32> = BTreeMap::new();
     let mut total = 0.0;
     for (c, w) in range.iter().filter(|x| !overlap(x.0, hero)) {
         *m.entry(category(*c, board)).or_default() += w;
         total += w;
     }
-    if total <= 1e-6 {
+    m.iter().filter(|x| total > 1e-6 && x.1 / total >= 0.01).map(|(k, w)| (STRENGTH[*k], w / total)).collect()
+}
+fn breakdown(range: &Weighted, board: &[Card], hero: [Card; 2]) -> String {
+    let p = parts(range, board, hero);
+    if p.is_empty() {
         return "該当なし".into();
     }
-    let s: Vec<String> = m.iter().filter(|x| x.1 / total >= 0.01).map(|(k, w)| format!("{} {:.0}%", STRENGTH[*k], w / total * 100.0)).collect();
-    s.join(" / ")
+    p.iter().map(|(k, w)| format!("{k} {:.0}%", w * 100.0)).collect::<Vec<_>>().join(" / ")
+}
+
+/// 実ハンドの値を、重みを付けて 13×13 に平均する。重みが無いハンドは単純平均
+fn by_class(hands: &[HandInfo], f: impl Fn(&HandInfo) -> f32) -> Vec<f32> {
+    let (mut s, mut w, mut p, mut n) = ([0.0f32; 169], [0.0f32; 169], [0.0f32; 169], [0.0f32; 169]);
+    for h in hands {
+        let (c, x, k) = (class_of(h.cards[0], h.cards[1]), f(h), h.weight * h.matchups);
+        s[c] += k * x;
+        w[c] += k;
+        p[c] += x;
+        n[c] += 1.0;
+    }
+    (0..169).map(|c| if w[c] > 1e-6 { s[c] / w[c] } else if n[c] > 0.0 { p[c] / n[c] } else { 0.0 }).collect()
+}
+
+/// 自分のレンジを key で分け、割合と行動をまとめる
+fn groups(info: &NodeInfo, hero: Option<[Card; 2]>, names: &[String], key: impl Fn(&HandInfo) -> usize) -> Vec<Group> {
+    let (me, op, na) = (info.player, 1 - info.player, info.actions.len());
+    let share = |p: usize| {
+        let mut w = vec![0.0f32; names.len()];
+        info.hands[p].iter().for_each(|h| w[key(h)] += h.weight * h.matchups);
+        let t = w.iter().sum::<f32>().max(1e-9);
+        w.iter_mut().for_each(|x| *x /= t);
+        w
+    };
+    let (mine, foe) = (share(me), share(op));
+    let mut play = vec![vec![0.0f32; na]; names.len()];
+    let mut own = names.len();
+    for h in &info.hands[me] {
+        let k = key(h);
+        (0..na).for_each(|a| play[k][a] += h.weight * h.matchups * h.strategy[a]);
+        if hero.is_some_and(|c| h.cards == c || h.cards == [c[1], c[0]]) {
+            own = k;
+        }
+    }
+    (0..names.len())
+        .filter(|&k| mine[k] >= 0.001 || foe[k] >= 0.001 || k == own)
+        .map(|k| {
+            let t = play[k].iter().sum::<f32>().max(1e-9);
+            Group { name: names[k].clone(), mine: mine[k], foe: foe[k], play: play[k].iter().map(|x| x / t).collect(), own: k == own }
+        })
+        .collect()
+}
+
+/// 手の種類ごとと、勝率帯ごとのまとめ (手番の側から見る)
+pub fn overview(info: &NodeInfo, hero: Option<[Card; 2]>) -> [Vec<Group>; 2] {
+    [groups(info, hero, &STRENGTH.map(String::from), |h| category(h.cards, &info.board)), groups(info, hero, &[0, 1, 2, 3, 4].map(|b| format!("{}〜{}%", b * 20, b * 20 + 20)), |h| bin(h.equity))]
+}
+
+/// 次の 1 枚が開いた後の様子
+#[derive(Serialize)]
+pub struct Runout {
+    pub card: Card,
+    pub player: usize,
+    /// 次に動く側の行動の名前・額・割合
+    pub mix: Vec<(&'static str, f32, f32)>,
+    /// 両者 (OOP, IP) の勝率と EV
+    pub equity: [f32; 2],
+    pub ev: [f32; 2],
+}
+
+/// 最初に選択のある側と、その打ち方・両者の勝率・EV。選べる行動が 1 つしかない側 (先打ちなしのチェックなど) は飛ばす
+struct Glance {
+    path: Vec<Step>,
+    player: usize,
+    mix: Vec<(&'static str, f32, f32)>,
+    equity: [f32; 2],
+    ev: [f32; 2],
+}
+
+fn glance(g: &Game, path: &[Step]) -> Result<Glance, String> {
+    let mut p = path.to_vec();
+    let mut i = g.query(&p)?;
+    while i.actions.len() == 1 {
+        p.push(Step::Action(0));
+        i = g.query(&p)?;
+    }
+    let mean = |k: usize, f: &dyn Fn(&HandInfo) -> f32| {
+        let (a, b) = i.hands[k].iter().fold((0.0, 0.0), |(a, b), h| (a + h.weight * h.matchups * f(h), b + h.weight * h.matchups));
+        if b > 0.0 { a / b } else { 0.0 }
+    };
+    let mix = i.actions.iter().enumerate().map(|(a, x)| (label(x).0, label(x).1, mean(i.player, &|h| h.strategy[a]))).collect();
+    Ok(Glance { path: p, player: i.player, mix, equity: [0, 1].map(|k| mean(k, &|h| h.equity)), ev: [0, 1].map(|k| mean(k, &|h| h.ev)) })
+}
+
+/// 次に開くカードごとに、その後の打ち方と有利不利をまとめる
+pub fn runouts(g: &Game, path: &[Step]) -> Result<Vec<Runout>, String> {
+    g.query(path)?
+        .deals
+        .par_iter()
+        .map(|card| {
+            let x = glance(g, &[path, &[Step::Card(*card)]].concat())?;
+            Ok(Runout { card: *card, player: x.player, mix: x.mix, equity: x.equity, ev: x.ev })
+        })
+        .collect()
+}
+
+/// 1 つのボードのまとめ。いろいろなフロップを並べて比べるために使う
+#[derive(Clone, Debug, Serialize)]
+pub struct BoardRow {
+    pub board: Vec<Card>,
+    /// このボードが代表するフロップの割合
+    pub weight: f32,
+    pub player: usize,
+    pub mix: Vec<(&'static str, f32, f32)>,
+    /// 一番よく使うベットに、相手が降りる割合。ベットをほとんど使わないなら無し
+    pub fold: Option<f32>,
+    pub equity: [f32; 2],
+    pub ev: [f32; 2],
+    /// 計算の誤差 (ポット比 %)
+    pub accuracy: f32,
+}
+
+pub fn board_row(g: &Game, weight: f32, accuracy: f32) -> Result<BoardRow, String> {
+    let x = glance(g, &[])?;
+    let bet = (0..x.mix.len()).filter(|&a| matches!(x.mix[a].0, "bet" | "allin") && x.mix[a].2 > 0.02).max_by(|&a, &b| x.mix[a].2.total_cmp(&x.mix[b].2));
+    let fold = match bet {
+        Some(a) => glance(g, &[&x.path[..], &[Step::Action(a)]].concat())?.mix.iter().find(|m| m.0 == "fold").map(|m| m.2),
+        None => None,
+    };
+    Ok(BoardRow { board: g.board.clone(), weight, player: x.player, mix: x.mix, fold, equity: x.equity, ev: x.ev, accuracy })
+}
+
+pub fn label(a: &Action) -> (&'static str, f32) {
+    match *a {
+        Action::Fold => ("fold", 0.0),
+        Action::Check => ("check", 0.0),
+        Action::Call => ("call", 0.0),
+        Action::Bet(x) => ("bet", x),
+        Action::Raise(x) => ("raise", x),
+        Action::AllIn(x) => ("allin", x),
+    }
+}
+
+/// 13×13 の重み (盤面と重ならない組だけの平均)
+fn by_weight(hands: &[HandInfo]) -> Vec<f32> {
+    let (mut w, mut n) = (vec![0.0f32; 169], [0.0f32; 169]);
+    for h in hands {
+        let c = class_of(h.cards[0], h.cards[1]);
+        w[c] += h.weight;
+        n[c] += 1.0;
+    }
+    w.iter().zip(n).map(|(w, n)| if n > 0.0 { w / n } else { 0.0 }).collect()
 }
 
 fn is_aggressive(a: &Action) -> bool {
@@ -229,8 +433,8 @@ struct Response {
     folders: Weighted,
 }
 
-fn check(v: &mut Vec<Check>, claim: &str, verdict: Verdict, detail: String) {
-    v.push(Check { claim: claim.into(), verdict, detail });
+fn check(v: &mut Vec<Check>, (id, action, values): (&'static str, Option<usize>, &[f32]), claim: &str, verdict: Verdict, detail: String) {
+    v.push(Check { id, action, values: values.to_vec(), claim: claim.into(), verdict, detail });
 }
 
 /// 均衡がこれ以上の頻度で使う行動は、最善と優劣を付けない
@@ -280,15 +484,29 @@ pub fn postflop(game: &Game, path: &[Step], info: &NodeInfo, cards: [Card; 2], c
 
     // 相手の反応
     let mut responses: Vec<Option<Response>> = vec![];
+    let mut replies: Vec<Reply> = vec![];
     for (a, act) in info.actions.iter().enumerate() {
-        if !is_aggressive(act) {
+        if *act == Action::Fold {
             responses.push(None);
             continue;
         }
         let mut p = path.to_vec();
         p.push(Step::Action(a));
         let n = game.query(&p)?;
+        if n.kind != "action" || n.player != op {
+            responses.push(None);
+            continue;
+        }
         let vs = &n.hands[op];
+        // 自分の手札と重なる相手の手を除いて、行動ごとの割合を出す
+        let live: Vec<&HandInfo> = vs.iter().filter(|h| !overlap(h.cards, cards)).collect();
+        let t = live.iter().map(|h| h.weight).sum::<f32>().max(1e-9);
+        let mix = n.actions.iter().enumerate().map(|(b, x)| (label(x).0, label(x).1, live.iter().map(|h| h.weight * h.strategy[b]).sum::<f32>() / t)).collect();
+        replies.push(Reply { action: a, seat: None, mix, need: None, called: None, callers: vec![], folders: vec![] });
+        if !is_aggressive(act) {
+            responses.push(None);
+            continue;
+        }
         let split = |f: &dyn Fn(&HandInfo) -> f32| -> Weighted { vs.iter().map(|h| (h.cards, h.weight * f(h))).collect() };
         let fold_at = |c: [Card; 2]| {
             let (f, t) = vs.iter().filter(|h| !overlap(h.cards, c)).fold((0.0, 0.0), |(f, t), h| (f + h.weight * h.strategy[0], t + h.weight));
@@ -327,8 +545,11 @@ pub fn postflop(game: &Game, path: &[Step], info: &NodeInfo, cards: [Card; 2], c
         let name = action_name(&info.actions[best]);
         if near.len() > 1 {
             let names: Vec<String> = near.iter().map(|&a| action_name(&info.actions[a])).collect();
+            let mut v = vec![gap, margin];
+            v.extend(near.iter().map(|&a| a as f32));
             check(
                 &mut checks,
+                ("clear_best", Some(best), &v),
                 &format!("{name}が他の選択肢よりはっきり優れている"),
                 Verdict::Unclear,
                 if near.iter().all(|&a| best_ev - hand.action_ev[a] < margin) {
@@ -338,7 +559,7 @@ pub fn postflop(game: &Game, path: &[Step], info: &NodeInfo, cards: [Card; 2], c
                 },
             );
         } else {
-            check(&mut checks, &format!("{name}が他の選択肢よりはっきり優れている"), Verdict::Supported, format!("次点との EV 差 {gap:.2}BB は目安 {margin:.2}BB を上回る"));
+            check(&mut checks, ("clear_best", Some(best), &[gap, margin]), &format!("{name}が他の選択肢よりはっきり優れている"), Verdict::Supported, format!("次点との EV 差 {gap:.2}BB は目安 {margin:.2}BB を上回る"));
         }
     }
     if facing {
@@ -349,23 +570,27 @@ pub fn postflop(game: &Game, path: &[Step], info: &NodeInfo, cards: [Card; 2], c
         let call = info.actions.iter().position(|a| *a == Action::Call).unwrap();
         check(
             &mut checks,
+            ("odds", Some(call), &[hand.equity, need, hand.action_ev[call]]),
             "勝率がコールの必要勝率を満たしている (オッズが合う)",
             judge(hand.equity, need, 0.015),
             format!(
-                "勝率 {} に対し必要勝率 {}{}。ただし後のストリートがある場合、勝率どおりに利益を実現できるとは限らない (コールの EV は {:+.2}BB)",
+                "勝率 {} に対し必要勝率 {}{}。{}コールの EV は {:+.2}BB",
                 pct(hand.equity),
                 pct(need),
                 if cx.icm { " (チップ計算。賞金を考えると実際はもっと必要)" } else { "" },
+                if info.board.len() < 5 { "後のストリートがあるので、勝率どおりに利益を実現できるとは限らない。" } else { "" },
                 hand.action_ev[call]
             ),
         );
         if info.board.len() < 5 && hand.equity > need + 0.015 && hand.action_ev[call] < -margin {
-            check(&mut checks, "オッズが合うのでコールすべき", Verdict::Refuted, format!("勝率は足りるがコールの EV は {:+.2}BB。後のベットで勝率を実現しきれない", hand.action_ev[call]));
+            check(&mut checks, ("odds_trap", Some(call), &[hand.action_ev[call]]), "オッズが合うのでコールすべき", Verdict::Refuted, format!("勝率は足りるがコールの EV は {:+.2}BB。後のベットで勝率を実現しきれない", hand.action_ev[call]));
         }
     }
     // 最も有力な攻撃的アクションについて調べる
     let aggr = (0..na).filter(|&a| responses[a].is_some()).max_by(|&a, &b| hand.action_ev[a].total_cmp(&hand.action_ev[b]));
-    if let Some(a) = aggr {
+    // 学習者が別の額で攻めていたら、その額についても調べる
+    let own = cx.chosen.filter(|&a| Some(a) != aggr && responses.get(a).is_some_and(|r| r.is_some()));
+    for a in aggr.into_iter().chain(own) {
         let r = responses[a].as_ref().unwrap();
         let name = action_name(&info.actions[a]);
         let amount = match info.actions[a] {
@@ -381,14 +606,16 @@ pub fn postflop(game: &Game, path: &[Step], info: &NodeInfo, cards: [Card; 2], c
         match r.equity_called {
             Some(e) => check(
                 &mut checks,
+                ("value", Some(a), &[e, hand.equity]),
                 &format!("{name}はバリュー (コールしてくる手に勝っている)"),
                 judge(e, 0.5, 0.02),
                 format!("コールするレンジに対する勝率は {}。レンジ全体に対する勝率 {} との違いに注意", pct(e), pct(hand.equity)),
             ),
-            None => check(&mut checks, &format!("{name}はバリュー"), Verdict::Refuted, "相手は均衡上ほぼコールしない".into()),
+            None => check(&mut checks, ("value_none", Some(a), &[]), &format!("{name}はバリュー"), Verdict::Refuted, "相手は均衡上ほぼコールしない".into()),
         }
         check(
             &mut checks,
+            ("fold_only", Some(a), &[r.fold, need]),
             &format!("{name}はフォールドだけで利益が出る"),
             judge(r.fold, need, 0.015),
             format!(
@@ -399,28 +626,34 @@ pub fn postflop(game: &Game, path: &[Step], info: &NodeInfo, cards: [Card; 2], c
             ),
         );
         // 相手に降ろした手がどれだけ勝率を持っていたか
-        if info.board.len() < 5 && r.fold > 0.03 {
-            if let Some(e) = matchup(&info.board, cards, &r.folders) {
+        if r.fold > 0.03 {
+            // リバーでは逆転が起きないので、ブラフとして働くかだけを見る
+            if let Some(e) = matchup(&info.board, cards, &r.folders).filter(|e| info.board.len() < 5 || *e < 0.5) {
                 // 降ろした手が勝っていたなら「否定」ではなくブラフの成功
-                let (claim, verdict) = if e < 0.5 {
-                    (format!("{name}で、今は自分に勝っている手を降ろせる (ブラフとして働く)"), judge(1.0 - e, 0.5, 0.02))
+                let (id, claim, verdict) = if e < 0.5 {
+                    ("bluff", format!("{name}で、今は自分に勝っている手を降ろせる (ブラフとして働く)"), judge(1.0 - e, 0.5, 0.02))
                 } else {
-                    (format!("{name}で、逆転の目がある手を降ろせる (エクイティ否定)"), judge(1.0 - e, 0.25, 0.05))
+                    ("denial", format!("{name}で、逆転の目がある手を降ろせる (エクイティ否定)"), judge(1.0 - e, 0.25, 0.05))
                 };
-                check(&mut checks, &claim, verdict, format!("降りる手は平均 {} の勝率を持っていた", pct(1.0 - e)));
+                check(&mut checks, (id, Some(a), &[1.0 - e, r.fold]), &claim, verdict, format!("降りる手は平均 {} の勝率を持っていた", pct(1.0 - e)));
             }
         }
         let d = r.fold - r.fold_peers;
         check(
             &mut checks,
+            ("blocker", Some(a), &[r.fold, r.fold_peers]),
             "ブロッカーがフォールド率を上げている",
             if d.abs() < 0.015 { Verdict::Unclear } else if d > 0.0 { Verdict::Supported } else { Verdict::Refuted },
             format!("このハンドを持つ時のフォールド率 {}、勝率が近い自分の他ハンドでは {} (差 {:+.1} ポイント)", pct(r.fold), pct(r.fold_peers), d * 100.0),
         );
         // 個別例ではなくレンジ全体で、勝率帯を揃えたうえでブロッカーと攻撃頻度が連動するか
+        if Some(a) != aggr {
+            continue;
+        }
         if let Some((c, n)) = within_bin_correlation(info, me, &r.fold_each, &responses) {
             check(
                 &mut checks,
+                ("blocker_range", Some(a), &[c, n as f32]),
                 "レンジ全体でも、フォールドを増やすブロッカーを持つ手ほど攻めている",
                 if n < 30 || c.abs() < 0.2 { Verdict::Unclear } else if c > 0.0 { Verdict::Supported } else { Verdict::Refuted },
                 format!("勝率帯を揃えた相関係数 {c:+.2} ({n} 通り)。相関は因果を示すとは限らない"),
@@ -428,9 +661,35 @@ pub fn postflop(game: &Game, path: &[Step], info: &NodeInfo, cards: [Card; 2], c
         }
     }
     let (mine, theirs) = (range_eq(me), range_eq(op));
-    check(&mut checks, "レンジ全体で自分が有利 (レンジアドバンテージ)", judge(mine, 0.5, 0.015), format!("レンジ勝率 自分 {} / 相手 {}", pct(mine), pct(theirs)));
+    check(&mut checks, ("range_adv", None, &[mine, theirs]), "レンジ全体で自分が有利 (レンジアドバンテージ)", judge(mine, 0.5, 0.015), format!("レンジ勝率 自分 {} / 相手 {}", pct(mine), pct(theirs)));
     let (sm, st) = (strong(me), strong(op));
-    check(&mut checks, "非常に強い手を自分のほうが多く持つ (ナッツアドバンテージ)", judge(sm - st, 0.0, 0.02), format!("勝率 80% 超の手の割合 自分 {} / 相手 {}", pct(sm), pct(st)));
+    check(&mut checks, ("nut_adv", None, &[sm, st]), "非常に強い手を自分のほうが多く持つ (ナッツアドバンテージ)", judge(sm - st, 0.0, 0.02), format!("勝率 80% 超の手の割合 自分 {} / 相手 {}", pct(sm), pct(st)));
+
+    // ---- 画面に出す材料 ----
+    for r in replies.iter_mut() {
+        if let Some(x) = &responses[r.action] {
+            let amount = label(&info.actions[r.action]).1;
+            let risk = amount - info.street_bets[me];
+            let rake = ((info.pot + to_call.max(0.0)) * cx.rake).min(cx.rake_cap);
+            r.need = Some(risk / (risk + info.pot - rake));
+            r.called = x.equity_called;
+            r.callers = parts(&x.callers, &info.board, cards);
+            r.folders = parts(&x.folders, &info.board, cards);
+        }
+    }
+    let [kinds, bands] = overview(info, Some(cards));
+    let facts = Facts {
+        kind: Some(STRENGTH[category(cards, &info.board)]),
+        equity: Some(hand.equity),
+        margin,
+        foe: by_weight(&info.hands[op]),
+        foe_parts: parts(&opp, &info.board, cards),
+        kinds,
+        bands,
+        replies,
+        evs: (0..na).flat_map(|a| by_class(&info.hands[me], |h| h.action_ev[a])).collect(),
+        eqs: by_class(&info.hands[me], |h| h.equity),
+    };
 
     // ---- 文章化 ----
     let mut s = String::from(RULES);
@@ -519,7 +778,7 @@ pub fn postflop(game: &Game, path: &[Step], info: &NodeInfo, cards: [Card; 2], c
         }
     }
     s.push_str("\n# この計算の前提と限界\n- 両者がこの計算の均衡戦略どおりに打つ前提。均衡の表には相手の癖を反映していない。\n- 選べるベットサイズは上の表にあるものだけ。\n- ここまでのレンジは簡略化したプリフロップ計算、または入力されたレンジに基づく近似。\n- 個別ハンドの頻度は、EV が同じ範囲で計算上たまたま決まることがある。\n");
-    Ok(Explain { checks, prompt: s })
+    Ok(Explain { checks, facts, prompt: s })
 }
 
 /// 相手の性格に合わせる場合の節。プレイ中は渡さず、ハンド終了後の分析でだけ本文の後ろに足す
@@ -594,13 +853,18 @@ pub fn preflop(p: &Preflop, chart: &Chart, cards: [Card; 2], opp: Option<&[f32]>
     let margin = (0.02 * pot).max(0.05);
     let name = |a: usize| pre_name(chart.actions[a], chart.amounts[a]);
     let mut checks = vec![];
-    let near: Vec<String> = (0..na).filter(|&a| ev(best, h) - ev(a, h) < margin).map(name).collect();
+    // 均衡で混ぜて使う行動どうしは、本来 EV が同じ。残った差は計算の粗さなので、優劣を付けない
+    let level = |a: usize| ev(best, h) - ev(a, h) < margin || fr(a, h) >= MIXED;
+    let near: Vec<String> = (0..na).filter(|&a| level(a)).map(name).collect();
     let claim = format!("{}が他の選択肢よりはっきり優れている", name(best));
     if near.len() > 1 {
-        check(&mut checks, &claim, Verdict::Unclear, format!("{} の EV 差は目安 {margin:.2}BB 以内で、このモデルでは区別できない", near.join(" と ")));
+        let gap = (0..na).filter(|&a| a != best).map(|a| ev(best, h) - ev(a, h)).fold(f32::MAX, f32::min);
+        let mut v = vec![gap, margin];
+        v.extend((0..na).filter(|&a| level(a)).map(|a| a as f32));
+        check(&mut checks, ("clear_best", Some(best), &v), &claim, Verdict::Unclear, format!("{} は、EV 差が目安 {margin:.2}BB 以内か、均衡で混ぜて使う行動で、このモデルでは優劣を付けられない", near.join(" と ")));
     } else {
         let gap = (0..na).filter(|&a| a != best).map(|a| ev(best, h) - ev(a, h)).fold(f32::MAX, f32::min);
-        check(&mut checks, &claim, Verdict::Supported, format!("次点との EV 差 {gap:.2}BB は目安 {margin:.2}BB を上回る"));
+        check(&mut checks, ("clear_best", Some(best), &[gap, margin]), &claim, Verdict::Supported, format!("次点との EV 差 {gap:.2}BB は目安 {margin:.2}BB を上回る"));
     }
     let versus = |w: &dyn Fn(usize) -> f32| {
         let (a, b) = (0..169).fold((0.0, 0.0), |(a, b), j| {
@@ -610,6 +874,7 @@ pub fn preflop(p: &Preflop, chart: &Chart, cards: [Card; 2], opp: Option<&[f32]>
         if b > 1e-7 { Some((a / b, b)) } else { None }
     };
     let mut resp = String::new();
+    let mut replies: Vec<Reply> = vec![];
     if let (Some(r), Some(call)) = (opp, chart.actions.iter().position(|a| *a == "call")) {
         if let Some((e, _)) = versus(&|j| r[j]) {
             let pay = chart.amounts[call] - put;
@@ -617,10 +882,14 @@ pub fn preflop(p: &Preflop, chart: &Chart, cards: [Card; 2], opp: Option<&[f32]>
             let need = pay / (win - (win * cx.rake).min(cx.rake_cap));
             check(
                 &mut checks,
+                ("odds", Some(call), &[e, need, ev(call, h)]),
                 "勝率がコールの必要勝率を満たしている (オッズが合う)",
                 judge(e, need, 0.015),
                 format!("相手レンジに対する勝率 {}、必要勝率 {}。コールの EV は {:+.2}BB で、ポジションや打ちやすさの分だけ勝率どおりにならない", pct(e), pct(need), ev(call, h)),
             );
+            if e > need + 0.015 && ev(call, h) < -margin && fr(call, h) < MIXED {
+                check(&mut checks, ("odds_trap", Some(call), &[ev(call, h)]), "オッズが合うのでコールすべき", Verdict::Refuted, format!("勝率は足りるがコールの EV は {:+.2}BB。後のベットや後ろの人の参加があり、勝率を実現しきれない", ev(call, h)));
+            }
         }
     }
     if chart.actions.contains(&"limp") {
@@ -632,7 +901,7 @@ pub fn preflop(p: &Preflop, chart: &Chart, cards: [Card; 2], opp: Option<&[f32]>
             quiet *= 1.0 - f;
             let _ = writeln!(resp, "- リンプに対し {}: レイズ {}", SEATS[y], pct(f));
         }
-        check(&mut checks, "リンプすれば、たいてい 1BB のままフロップを見られる", judge(quiet, 0.5, 0.05), format!("後ろの誰もレイズしてこない確率 {}", pct(quiet)));
+        check(&mut checks, ("limp_quiet", chart.actions.iter().position(|a| *a == "limp"), &[quiet]), "リンプすれば、たいてい 1BB のままフロップを見られる", judge(quiet, 0.5, 0.05), format!("後ろの誰もレイズしてこない確率 {}", pct(quiet)));
     }
     for a in 0..na {
         if !matches!(chart.actions[a], "raise" | "allin") {
@@ -650,9 +919,11 @@ pub fn preflop(p: &Preflop, chart: &Chart, cards: [Card; 2], opp: Option<&[f32]>
                     all *= f;
                     let cont = versus(&|j| 1.0 - c.freq[j]).map_or(String::new(), |x| format!("、参加してくる手に対する勝率 {}", pct(x.0)));
                     let _ = writeln!(resp, "- {n} に対し {}: フォールド {}{cont}", SEATS[y], pct(f));
+                    let mix = (0..c.actions.len()).map(|b| (c.actions[b], c.amounts[b], (0..169).map(|j| probability(h, j) * c.freq[b * 169 + j]).sum())).collect();
+                    replies.push(Reply { action: a, seat: Some(y), mix, need: None, called: versus(&|j| 1.0 - c.freq[j]).map(|x| x.0), callers: vec![], folders: vec![] });
                 }
             }
-            check(&mut checks, &format!("{n}は全員が降りるだけで利益が出る"), judge(all, need, 0.02), format!("全員が降りる確率 {}、損益分岐 {}", pct(all), pct(need)));
+            check(&mut checks, ("all_fold", Some(a), &[all, need]), &format!("{n}は全員が降りるだけで利益が出る"), judge(all, need, 0.02), format!("全員が降りる確率 {}、損益分岐 {}", pct(all), pct(need)));
         } else if let Some(r) = opp {
             let next = match chart.kind {
                 "vs_limp" => "vs_iso",
@@ -665,13 +936,32 @@ pub fn preflop(p: &Preflop, chart: &Chart, cards: [Card; 2], opp: Option<&[f32]>
                 let f = versus(&|j| r[j] * c.freq[j]).map_or(0.0, |x| x.1) / t;
                 let e = versus(&|j| r[j] * c.freq[169 + j]).map(|x| x.0);
                 let _ = writeln!(resp, "- {n} に対し {}: フォールド {}{}", SEATS[chart.versus], pct(f), e.map_or(String::new(), |e| format!("、コールする手に対する勝率 {}", pct(e))));
-                check(&mut checks, &format!("{n}はフォールドだけで利益が出る"), judge(f, need, 0.02), format!("相手のフォールド率 {}、損益分岐 {}", pct(f), pct(need)));
+                let mix = (0..c.actions.len()).map(|b| (c.actions[b], c.amounts[b], versus(&|j| r[j] * c.freq[b * 169 + j]).map_or(0.0, |x| x.1) / t)).collect();
+                replies.push(Reply { action: a, seat: Some(chart.versus), mix, need: Some(need), called: e, callers: vec![], folders: vec![] });
+                check(&mut checks, ("fold_only", Some(a), &[f, need]), &format!("{n}はフォールドだけで利益が出る"), judge(f, need, 0.02), format!("相手のフォールド率 {}、損益分岐 {}", pct(f), pct(need)));
                 if let Some(e) = e {
-                    check(&mut checks, &format!("{n}はバリュー (コールしてくる手に勝っている)"), judge(e, 0.5, 0.02), format!("コールする手に対する勝率 {}", pct(e)));
+                    check(&mut checks, ("value", Some(a), &[e]), &format!("{n}はバリュー (コールしてくる手に勝っている)"), judge(e, 0.5, 0.02), format!("コールする手に対する勝率 {}", pct(e)));
                 }
             }
         }
     }
+    let against = |c: usize| {
+        let r = opp?;
+        let (a, b) = (0..169).fold((0.0, 0.0), |(a, b), j| {
+            let k = probability(c, j) * r[j];
+            (a + k * equity(c, j), b + k)
+        });
+        (b > 1e-7).then(|| a / b)
+    };
+    let facts = Facts {
+        equity: against(h),
+        margin,
+        foe: opp.map_or(vec![], |r| r.to_vec()),
+        replies,
+        evs: chart.ev.clone(),
+        eqs: if opp.is_some() { (0..169).map(|c| against(c).unwrap_or(0.0)).collect() } else { vec![] },
+        ..Default::default()
+    };
     let mut s = String::from(RULES);
     s.push_str("\n# 局面\n");
     cx.setup.iter().for_each(|l| {
@@ -707,7 +997,7 @@ pub fn preflop(p: &Preflop, chart: &Chart, cards: [Card; 2], opp: Option<&[f32]>
         }
     }
     s.push_str("\n# この計算の前提と限界\n- プリフロップは簡略モデルの近似解。参加者は最大 2 人とし、フロップ以降の価値は「勝率 + ポジションやハンドの強さ・打ちやすさの補正」で見積もっている。補正は、代表的な局面のフロップ以降を解いた結果に当てはめた式。\n- そのため境界付近のハンドの判断や細かい頻度は信頼しすぎないこと。\n- 相手が計算どおりに打つ前提で、実際の相手の癖は反映していない。\n");
-    Explain { checks, prompt: s }
+    Explain { checks, facts, prompt: s }
 }
 
 #[cfg(test)]
@@ -757,7 +1047,7 @@ mod tests {
             rake: 0.0,
             rake_cap: 0.0,
             icm: None,
-            step: 0.0,
+            step: 0.0, start: None,
         };
         let mut g = Game::new([&r(&["KK"]), &r(ip)], &parse_cards("3c3d3h2c2d").unwrap(), &cfg).unwrap();
         (0..1000).for_each(|_| g.step());
@@ -799,7 +1089,7 @@ mod tests {
     #[test]
     fn matchup_agrees_with_solver_equity() {
         let r = vec![1.0; 169];
-        let cfg = TreeConfig { pot: 5.0, stack: 20.0, streets: Default::default(), max_bets: 1, allin_threshold: 0.67, donk: true, aggressor: None, rake: 0.0, rake_cap: 0.0, icm: None, step: 0.0 };
+        let cfg = TreeConfig { pot: 5.0, stack: 20.0, streets: Default::default(), max_bets: 1, allin_threshold: 0.67, donk: true, aggressor: None, rake: 0.0, rake_cap: 0.0, icm: None, step: 0.0, start: None };
         let g = Game::new([&r, &r], &parse_cards("Kh7h2c5d").unwrap(), &cfg).unwrap();
         let i = g.query(&[]).unwrap();
         let opp: Weighted = i.hands[1].iter().map(|h| (h.cards, h.weight)).collect();

@@ -5,7 +5,7 @@ export const RANKS = 'AKQJT98765432';
 const SUIT = ['♣', '♦', '♥', '♠'];
 export const STREET = { preflop: 'プリフロップ', flop: 'フロップ', turn: 'ターン', river: 'リバー' };
 export const ACTION = { fold: 'フォールド', check: 'チェック', call: 'コール', limp: 'リンプ', bet: 'ベット', raise: 'レイズ', allin: 'オールイン' };
-export const GRADE = { best: '最善', good: '良い', inaccuracy: '不正確', mistake: 'ミス', blunder: '大きなミス' };
+export const GRADE = { unsure: '保留', best: '最善', good: '良い', inaccuracy: '不正確', mistake: 'ミス', blunder: '大きなミス' };
 
 /** el('div.cls', {onclick}, ...children) */
 export function el(tag, props, ...kids) {
@@ -22,9 +22,15 @@ export function el(tag, props, ...kids) {
   return e;
 }
 
-export const num = (x, d = 1) => (Math.abs(x) < 0.5 * 10 ** -d ? 0 : x).toFixed(d).replace(/\.0$/, '');
-export const pct = (x, d = 1) => (x * 100).toFixed(d) + '%';
+/** 小数の丸め。4.55 と 104.55 のような「ちょうど半分」を、同じ向き (絶対値の大きいほう) に揃え、−0 を出さない */
+const round = (x, d) => { const k = 10 ** d, r = Math.round(Math.abs(x) * k + 1e-3) / k; return (x < 0 && r ? -r : r).toFixed(d); };
+export const num = (x, d = 1) => round(x, d).replace(/\.0$/, '');
+export const pct = (x, d = 1) => round(x * 100, d) + '%';
+/** EV などの、小数 2 桁の値 */
+export const two = (x) => round(x, 2);
 export const cardText = (c) => 'AKQJT98765432'[12 - (c >> 2)] + SUIT[c & 3];
+/** 手札は、強いカードを先に並べる */
+export const high = (cards) => [...cards].sort((a, b) => (b >> 2) - (a >> 2) || (b & 3) - (a & 3));
 export const pc = (c, big) => el('span.pc.s' + (c & 3) + (big ? '.big' : ''), null, cardText(c).replace('T', '10'));
 export const cls = (a, b) => {
   const [x, y] = [12 - (a >> 2), 12 - (b >> 2)];
@@ -45,6 +51,12 @@ export function toast(msg) {
   toast.t = setTimeout(() => t.classList.remove('on'), 3500);
 }
 export const fail = (e) => toast(typeof e === 'string' ? e : e?.message || 'エラーが起きました');
+
+/** 一番良い手。好きな額で打った時は、比べる相手にした標準サイズも候補に入る */
+/** 比べる選択肢。額を自分で決めた判断 (own) は、普段の額だけで解いた表 (usual) と並べる。割合は、同じ表の中でだけ比べられる。
+    standard は前の版の記録。割合が別々の計算から来ているので、出さない */
+export const optionsOf = (r) => (r.usual?.length ? [...r.usual, { ...r.choices[r.chosen], freq: null, own: true }] : r.standard ? [...r.choices.map((c, i) => ({ ...c, freq: null, own: i === r.chosen })), { ...r.standard, freq: null }] : r.choices);
+export const bestOf = (r) => optionsOf(r).reduce((b, c) => (c.ev > b.ev ? c : b));
 
 /** アクション名の並びから色を決める。レイズが 2 つ以上なら大きいほど濃い */
 export function colors(names) {
@@ -75,7 +87,7 @@ export function strategyGrid(names, freq, range, { selected, onpick } = {}) {
     if (w > 0.005 && x > 1) {
       const h = Math.max(12, Math.min(1, w) * 100);
       d.style.background = `linear-gradient(90deg, ${stops.join(',')}) bottom / 100% ${h}% no-repeat, var(--cell)`;
-      d.className = 'in';
+      d.className = h > 60 ? 'in' : 'pale';
     }
     if (c === selected) d.classList.add('sel');
     if (onpick) { d.style.cursor = 'pointer'; d.addEventListener('click', () => onpick(c)); }

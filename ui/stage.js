@@ -1,6 +1,6 @@
 /* 卓の表示と動き。1200×700 の座標で組み、窓の大きさに合わせて全体を拡大・縮小する。
    要素は作り直さずに使い回すので、チップやカードの動きがコマをまたいで途切れない。 */
-import { el, num, pct, SEATS, ACTION } from './common.js';
+import { el, num, pct, high, SEATS, ACTION } from './common.js';
 import { TIME } from './replay.js';
 
 const W = 1200, H = 700;
@@ -48,6 +48,9 @@ export class Stage {
     /** 金額の書き方。対戦画面が、選んだ単位 (BB かチップ) のものに差し替える */
     this.money = num;
     this.unit = () => ' BB';
+    /** 効果音。(名前, 何ミリ秒後か, 強さ) */
+    this.sfx = () => {};
+    this.hush = () => {};
     this.live = new Set();
     this.seats = new Map();
     this.k = 1;
@@ -81,14 +84,14 @@ export class Stage {
     const n = v.seats.length, me = v.seats.findIndex((x) => x.hero);
     v.seats.forEach((x, i) => {
       const at = SLOT[SEATING[n][(i - me + n) % n]];
-      const hole = el('div.hole', null, x.hero ? x.cards.map((c) => card(c)) : [card(null, false), card(null, false)]);
+      const hole = el('div.hole', null, x.hero ? high(x.cards).map((c) => card(c)) : [card(null, false), card(null, false)]);
       const button = x.pos === 3 || (n === 2 && x.pos === 4);
       const o = {
         x, at, hole, tag: el('div.tag'), stack: el('div.stack'), role: el('div.role', { style: `left:${at.x > 600 ? -52 : 144}px` }),
         bet: el('div.bet', { style: `left:${at.bx}px;top:${at.by}px` }),
       };
       o.node = el('div.seat' + (x.hero ? '.hero' : ''), { style: `left:${at.x}px;top:${at.y}px` },
-        el('div.emblem' + (x.name.length > 3 ? '.long' : ''), null, el('b', null, x.name), x.hero && el('small', null, 'あなた')), o.stack, o.tag, o.role, button && el('div.button' + (at.x > 600 ? '.out' : ''), { title: 'ディーラーボタン' }, 'D'), !x.hero && this.hud(x));
+        el('div.emblem' + (x.name.length > 3 ? '.long' : ''), null, el('b', null, x.name), x.hero && el('small', null, 'あなた')), o.stack, o.tag, o.role, button && el('div.button' + (at.x > 600 ? '.out' : ''), { title: 'ディーラーボタン' }, 'D'), !x.hero && x.stats && this.hud(x));
       this.seats.set(x.pos, o);
       this.people.append(o.node, o.bet);
       hole.style.left = (x.hero ? 600 : at.x + (at.x > 600 ? -72 : 72)) + 'px';
@@ -121,8 +124,11 @@ export class Stage {
     if (!this.k || this.skipped || ms <= 0) return Promise.resolve();
     return new Promise((r) => { this.wake = r; setTimeout(r, ms * this.k); });
   }
+  /** 動きの速さに合わせて、少し後に鳴らす音 */
+  ring(name, delay = 0, big = 1) { if (this.k && !this.skipped) this.sfx(name, delay * this.k, big); }
   skip() {
     this.skipped = true;
+    this.hush();
     for (const a of this.live) a.finish();
     this.fx.replaceChildren();
     this.wake?.();
@@ -193,7 +199,7 @@ export class Stage {
       o.node.classList.toggle('winner', f.winners.includes(x.pos));
       this.setBet(o, s.bet);
       const up = x.hero || (f.open && !s.folded && x.cards);
-      if (up && !x.hero) [...o.hole.children].forEach((c, i) => c.set(x.cards[i]));
+      if (up && !x.hero) [...o.hole.children].forEach((c, i) => c.set(high(x.cards)[i]));
       o.hole.classList.toggle('open', !!(up && !x.hero));
       o.hole.classList.toggle('gone', s.folded);
       const lost = over && f.open && !f.winners.includes(x.pos);
@@ -266,12 +272,14 @@ export class Stage {
       this.paint(f);
       this.onframe?.(f);
       this.pop(o.tag);
+      if (f.type === 'fold' || f.type === 'check') this.ring(f.type, 0, o.x.hero ? 1 : 0.75);
       if (f.type === 'fold') this.muck(o);
       if (f.type === 'allin') this.cut('オールイン', this.sum(el('span'), now, '', true));
       if (now > before) {
         // 着くまでは、それまで出ていた分だけを置いておく
         this.setBet(o, before);
         this.fly(o.at, { x: o.at.bx, y: o.at.by }, now - before, { pre: '+', big: f.type === 'allin' ? 1.25 : 1 });
+        this.ring(f.type === 'allin' ? 'allin' : ['bet', 'raise'].includes(f.type) ? 'bet' : 'chip', MOVE * 0.82);
         await this.sleep(MOVE);
         if (this.skipped) return;
         this.setBet(o, now);
@@ -305,6 +313,7 @@ export class Stage {
         const delay = 40 + (i + j * n) * 38;
         const [hx, hy] = [parseFloat(o.hole.style.left), parseFloat(o.hole.style.top)];
         this.anim(c, [{ transform: `translate(${600 - hx}px,${250 - hy}px) rotate(-120deg) scale(.6)`, opacity: 0 }, { opacity: 1, offset: 0.2 }, {}], 250, { delay });
+        this.ring('deal', delay + 60, o.x.hero ? 0.9 : 0.5);
         if (o.x.hero) this.flip(c, 40 + n * 2 * 38 + 130 + j * 70, 220);
       });
       const b = f.seats.get(o.x.pos).bet;
@@ -318,6 +327,7 @@ export class Stage {
     this.paint(f);
     this.setPot(was);
     for (const [at, x] of old) this.fly({ x: at.bx, y: at.by }, POT, x);
+    this.ring('gather', MOVE * 0.75, Math.min(1, 0.55 + old.length * 0.15));
     await this.sleep(MOVE);
     if (this.skipped) return;
     this.setPot(f.pot);
@@ -332,6 +342,7 @@ export class Stage {
       const d = i * 130;
       this.anim(c, [{ transform: `translate(-50%,-50%) translate(${POT.x - boardX(from + i)}px,-150px) scale(.7)`, opacity: 0 }, { opacity: 1, offset: 0.3 }, { transform: 'translate(-50%,-50%)' }], 210, { delay: d });
       this.flip(c, d + 170, 210);
+      this.ring('flip', d + 215);
     });
     await this.sleep((f.board - from - 1) * 130 + 350);
     if (this.skipped) return;
@@ -342,7 +353,7 @@ export class Stage {
 
   onReveal(f) {
     this.paint(f);
-    for (const o of this.seats.values()) if (!o.x.hero && o.hole.classList.contains('open')) [...o.hole.children].forEach((c, i) => this.flip(c, i * 90, 240));
+    for (const o of this.seats.values()) if (!o.x.hero && o.hole.classList.contains('open')) [...o.hole.children].forEach((c, i) => { this.flip(c, i * 90, 240); this.ring('flip', i * 90 + 60); });
     if (this.odds.classList.contains('on')) this.anim(this.odds, [{ opacity: 0, transform: 'translate(-50%,-50%) scaleX(.6)' }, { opacity: 1, transform: 'translate(-50%,-50%)' }], 260);
     else this.cut('ショーダウン');
   }
@@ -351,8 +362,10 @@ export class Stage {
     this.paint(f);
     for (const p of f.winners) {
       const o = this.seats.get(p);
-      this.fly(POT, o.at, f.amount, { delay: 60, ms: 620, pre: '+', big: 1.2 });
-      const e = this.sum(el('div.gain', { style: `left:${o.at.x}px;top:${o.at.y - 92}px` }), f.amount, '+');
+      this.fly(POT, o.at, f.wins.get(p), { delay: 60, ms: 620, pre: '+', big: 1.2 });
+      this.ring(o.x.hero ? 'win' : 'chip', o.x.hero ? 420 : 600, o.x.hero ? 1 : 0.8);
+      if (o.x.hero) this.ring('gather', 540, 0.8);
+      const e = this.sum(el('div.gain', { style: `left:${o.at.x}px;top:${o.at.y - 92}px` }), f.wins.get(p), '+');
       this.fx.append(e);
       const a = this.anim(e, [{ transform: 'translate(-50%,10px)', opacity: 0 }, { transform: 'translate(-50%,0)', opacity: 1, offset: 0.2 }, { transform: 'translate(-50%,-4px)', opacity: 1, offset: 0.8 }, { transform: 'translate(-50%,-10px)', opacity: 0 }], 1500, { delay: 640, fill: 'both' });
       a ? a.finished.then(() => e.remove(), () => e.remove()) : e.remove();

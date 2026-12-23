@@ -9,6 +9,9 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
 
+mod fast;
+use fast::{Fast, Task};
+
 const NONE: u16 = u16::MAX;
 
 pub struct Player {
@@ -61,7 +64,13 @@ impl Orbit {
 
     /// 組の中で平均して、ぴったり同じ値にする
     fn even(&self, v: &mut [f32]) {
-        let mut sum = vec![0.0f32; v.len()];
+        self.even_in(v, &mut vec![0.0; v.len()]);
+    }
+
+    /// even と同じ。作業領域 sum (v と同じ長さ) を借りて行う
+    #[inline(always)]
+    fn even_in(&self, v: &mut [f32], sum: &mut [f32]) {
+        sum.fill(0.0);
         for (&i, x) in self.id.iter().zip(v.iter()) {
             sum[i as usize] += x;
         }
@@ -117,6 +126,7 @@ pub struct Game {
     levels: Vec<Vec<Board>>,
     store: Vec<Store>,
     pays: Vec<[Pay; 2]>,
+    fast: Fast,
     pub iterations: u32,
     /// 1 反復で通るカードの割合 (ターン 1/part[0]、リバー 1/part[1])。
     /// 1 より大きくすると、同じ時間で多く反復できる代わりに、値の揺れが残る
@@ -134,7 +144,6 @@ struct Pay {
 
 #[derive(Clone, Copy, PartialEq)]
 enum Mode {
-    Cfr([Disc; 3]),
     BestResponse,
     Average,
     /// 相手がこの癖で打つ時の最善応答
@@ -218,6 +227,14 @@ pub fn expand(range: &[f32], board: &[Card]) -> Result<Hands, String> {
 }
 
 /// 手順をたどった先
+/// 癖のある相手に対する、手 1 つの各アクションの EV
+#[derive(Clone, Debug, Serialize)]
+pub struct Bent {
+    pub cards: [Card; 2],
+    pub weight: f32,
+    pub ev: Vec<f32>,
+}
+
 struct Place {
     ni: usize,
     bi: usize,
@@ -342,6 +359,62 @@ pub fn estimate_bytes(ranges: [&[f32]; 2], board: &[Card], cfg: &TreeConfig) -> 
     Ok(l.levels.iter().enumerate().map(|(i, b)| b.len() as u64 * (t.level_size[i] as u64 * 4 + t.level_nodes[i] as u64 * 8)).sum())
 }
 
+/// 解いた局面の条件と、そこからの手順。ソルバーで同じ局面を開き直すために記録に残す
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Spot {
+    /// 両者のハンドごとの重み。全 1326 通りを 12 ビットずつ、2 文字で表す
+    pub hands: [String; 2],
+    pub board: Vec<Card>,
+    pub config: TreeConfig,
+    pub path: Vec<Step>,
+}
+
+const DIGITS: &[u8; 64] = b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz-_";
+fn pairs() -> impl Iterator<Item = [Card; 2]> {
+    (0..52u8).flat_map(|a| (0..a).map(move |b| [a, b]))
+}
+
+impl Spot {
+    pub fn new(g: &Game, path: &[Step]) -> Spot {
+        let hands = [0, 1].map(|p| {
+            let me = &g.players[p];
+            let top = me.weight.iter().copied().fold(1e-9, f32::max);
+            let w: std::collections::HashMap<[Card; 2], f32> = me.cards.iter().zip(&me.weight).map(|(c, w)| ([c[0].max(c[1]), c[0].min(c[1])], w / top)).collect();
+            // 0 に丸めて消えるハンドが出ないよう、持っているハンドは最低 1 にする
+            pairs()
+                .flat_map(|c| {
+                    let k = w.get(&c).map_or(0, |w| ((w * 4095.0).round() as usize).clamp(1, 4095));
+                    [DIGITS[k / 64] as char, DIGITS[k % 64] as char]
+                })
+                .collect()
+        });
+        Spot { hands, board: g.board.clone(), config: g.tree.cfg.clone(), path: path.to_vec() }
+    }
+
+    /// 同じ局面をもう一度用意する
+    pub fn open(&self) -> Result<Game, String> {
+        let bad = || String::from("この局面の記録を読めません");
+        let c = &self.config;
+        if !(3..=5).contains(&self.board.len()) || c.start.as_ref().is_some_and(|s| !s.0.fits(self.board.len() - 3)) || !(c.pot > 0.0 && c.stack > 0.0) {
+            return Err(bad());
+        }
+        let digit = |c: u8| DIGITS.iter().position(|d| *d == c);
+        let mut hands: [Hands; 2] = Default::default();
+        for (h, s) in hands.iter_mut().zip(&self.hands) {
+            if s.len() != 2 * 1326 {
+                return Err(bad());
+            }
+            for (c, k) in pairs().zip(s.as_bytes().chunks(2)) {
+                let k = digit(k[0]).zip(digit(k[1])).map(|(a, b)| a * 64 + b).ok_or_else(bad)?;
+                if k > 0 && !c.iter().any(|x| self.board.contains(x)) {
+                    h.push((c, k as f32 / 4095.0));
+                }
+            }
+        }
+        Game::from_hands(hands, &self.board, c)
+    }
+}
+
 impl Game {
     pub fn new(ranges: [&[f32]; 2], board: &[Card], cfg: &TreeConfig) -> Result<Game, String> {
         Self::from_hands([expand(ranges[0], board)?, expand(ranges[1], board)?], board, cfg)
@@ -362,7 +435,9 @@ impl Game {
             });
         }
         let pays = tree.nodes.par_iter().map(|n| pay_table(&tree.cfg, n)).collect();
-        Ok(Game { tree, board: board.to_vec(), players: l.players, levels: l.levels, store, pays, iterations: 0, part: [1; 2] })
+        let most = l.levels.iter().flatten().map(|b| b.deals.len()).max().unwrap_or(0);
+        let fast = Fast::new(&tree, &l.players, most);
+        Ok(Game { tree, board: board.to_vec(), players: l.players, levels: l.levels, store, pays, fast, iterations: 0, part: [1; 2] })
     }
 
     /// 戦略の表が占めるメモリ (バイト)
@@ -377,16 +452,14 @@ impl Game {
         let d = every.map(|k| {
             let n = self.iterations / k as u32;
             let a = (n as f32 - 1.0).max(0.0).powf(1.5);
-            // 累積戦略は 4 の累乗回でリセットし、初期の粗い戦略を捨てる
-            let base = if n == 0 { 0 } else { 4u32.pow(n.ilog(4)) };
-            let g = (n - base) as f32;
-            Disc { pos: a / (a + 1.0), neg: 0.5, strat: (g / (g + 1.0)).powi(3) }
+            // 平均戦略は、後の回ほど重くする (初期の粗い戦略はすぐ薄まる)。
+            // neg を 0.5 より小さくすると序盤は速いが、200 回を超えてから誤差が急に戻る局面がある
+            let g = n as f32;
+            Disc { pos: a / (a + 1.0), neg: 0.5, strat: (g / (g + 1.0)).powi(5) }
         });
         for p in 0..2 {
-            let reach = self.players[1 - p].weight.clone();
-            let mut out = vec![0.0; self.players[p].cards.len()];
             let ptr = Shared(self.store.as_mut_ptr());
-            self.walk(&ptr, 0, 0, p, &reach, &mut out, Mode::Cfr(d));
+            self.sweep(&ptr, p, Task::Learn(d));
         }
         self.iterations += 1;
     }
@@ -394,7 +467,8 @@ impl Game {
     fn value(&self, p: usize, mode: Mode) -> f32 {
         let me = &self.players[p];
         let mut out = vec![0.0; me.cards.len()];
-        self.eval(0, 0, p, &self.players[1 - p].weight, &mut out, mode);
+        // 検算に使うので、速い版は通さない
+        self.walk(0, 0, p, &self.players[1 - p].weight, &mut out, mode);
         let all = self.compat(p, &self.players[1 - p].weight);
         let num: f64 = out.iter().zip(&me.weight).map(|(a, b)| *a as f64 * *b as f64).sum();
         let den: f64 = all.iter().zip(&me.weight).map(|(a, b)| *a as f64 * *b as f64).sum();
@@ -403,16 +477,35 @@ impl Game {
 
     /// (可搾取量 [bb/ハンド], OOP の EV, IP の EV)。可搾取量は両者の平均
     pub fn exploitability(&self) -> (f32, f32, f32) {
+        let r = [0, 1].map(|p: usize| {
+            let me = &self.players[p];
+            let out = self.sweep(&self.read_only(), p, Task::Check);
+            let all = self.compat(p, &self.players[1 - p].weight);
+            let sum = |v: &[f32]| v.iter().zip(&me.weight).map(|(a, b)| *a as f64 * *b as f64).sum::<f64>();
+            let den = sum(&all);
+            let (ev, br) = out.split_at(me.cards.len());
+            [(sum(ev) / den) as f32, (sum(br) / den) as f32]
+        });
+        (((r[0][1] - r[0][0]) + (r[1][1] - r[1][0])) / 2.0, r[0][0], r[1][0])
+    }
+
+    /// exploitability と同じ値を、基準の walk で 1 つずつ求める (遅い。検算用)
+    pub fn exploitability_reference(&self) -> (f32, f32, f32) {
         let ev = [self.value(0, Mode::Average), self.value(1, Mode::Average)];
         let br = [self.value(0, Mode::BestResponse), self.value(1, Mode::BestResponse)];
         (((br[0] - ev[0]) + (br[1] - ev[1])) / 2.0, ev[0], ev[1])
     }
 
+    /// Task::Check では書き込まないので、共有の参照から作ってよい
+    fn read_only(&self) -> Shared {
+        Shared(self.store.as_ptr() as *mut Store)
+    }
+
     fn eval(&self, ni: usize, bi: usize, p: usize, reach: &[f32], out: &mut [f32], mode: Mode) {
-        debug_assert!(!matches!(mode, Mode::Cfr(_)));
-        // Cfr 以外では書き込まない
-        let ptr = Shared(self.store.as_ptr() as *mut Store);
-        self.walk(&ptr, ni, bi, p, reach, out, mode);
+        if mode == Mode::Average && self.fast.covers(ni) {
+            return self.average_from(ni, bi, p, reach, out);
+        }
+        self.walk(ni, bi, p, reach, out, mode);
     }
 
     /// 相手レンジのうち自分のハンドと両立する重みの合計
@@ -506,8 +599,8 @@ impl Game {
         op.cards.iter().zip(reach).map(|(c, &r)| if c[0] == card || c[1] == card { 0.0 } else { r }).collect()
     }
 
-    /// プレイヤー p の反実仮想値を out に書く
-    fn walk(&self, sh: &Shared, ni: usize, bi: usize, p: usize, reach: &[f32], out: &mut [f32], mode: Mode) {
+    /// 平均戦略のもとでの、プレイヤー p の反実仮想値を out に書く。速い版 (fast.rs) の検算の基準でもある
+    fn walk(&self, ni: usize, bi: usize, p: usize, reach: &[f32], out: &mut [f32], mode: Mode) {
         let node = &self.tree.nodes[ni];
         let lvl = node.level;
         let board = &self.levels[lvl][bi];
@@ -524,23 +617,13 @@ impl Game {
                     let mut v = vec![0.0; out.len()];
                     if reach.iter().any(|&x| x > 0.0) {
                         let r = Self::deal_reach(op, reach, d.card);
-                        self.walk(sh, *child, d.child, p, &r, &mut v, mode);
+                        self.walk(*child, d.child, p, &r, &mut v, mode);
                     }
                     v
                 };
-                // ターンは一部だけを順番に回す。1 周すれば全部のカードを同じ回数ずつ通る
-                let (part, turn) = match mode {
-                    Mode::Cfr(_) if lvl == 0 => (self.part[0], self.iterations as usize),
-                    Mode::Cfr(_) => (self.part[1], self.iterations as usize / self.part[0]),
-                    _ => (1, 0),
-                };
-                let mine = |i: usize| i % part == turn % part;
-                let pick = |(i, d): (usize, &Deal)| if mine(i) { run(d) } else { vec![] };
-                let vs: Vec<Vec<f32>> = if lvl <= 1 { board.deals.par_iter().enumerate().map(pick).collect() } else { board.deals.iter().enumerate().map(pick).collect() };
+                let vs: Vec<Vec<f32>> = if lvl <= 1 { board.deals.par_iter().map(run).collect() } else { board.deals.iter().map(run).collect() };
                 out.fill(0.0);
-                let count = |d: &Deal| 1 + d.iso.len();
-                let (all, seen) = board.deals.iter().enumerate().fold((0, 0), |(a, s), (i, d)| (a + count(d), s + if mine(i) { count(d) } else { 0 }));
-                for (d, v) in board.deals.iter().zip(&vs).filter(|x| !x.1.is_empty()) {
+                for (d, v) in board.deals.iter().zip(&vs) {
                     for (o, x) in out.iter_mut().zip(v) {
                         *o += x;
                     }
@@ -551,29 +634,14 @@ impl Game {
                         }
                     }
                 }
-                let f = all as f32 / seen as f32 / (52 - 4 - board.mask.count_ones()) as f32;
+                let f = 1.0 / (52 - 4 - board.mask.count_ones()) as f32;
                 out.iter_mut().for_each(|x| *x *= f);
             }
-            Kind::Action { player, actions, children, offset, id } => {
+            Kind::Action { player, actions, children, offset, .. } => {
                 let na = actions.len();
                 let n = self.players[*player].cards.len();
-                let base = bi * self.tree.level_size[lvl] + offset;
-                let nid = bi * self.tree.level_nodes[lvl] + id;
-                // 安全性: (盤面, ノード) ごとに領域が分かれ、同じ領域を 2 スレッドが同時に扱うことはない
-                let (reg, strat, rs, ss) = unsafe {
-                    let s = sh.0.add(lvl);
-                    (
-                        std::slice::from_raw_parts_mut((*s).regret.as_ptr().add(base) as *mut i16, na * n),
-                        std::slice::from_raw_parts_mut((*s).strat.as_ptr().add(base) as *mut u16, na * n),
-                        &mut *((*s).regret_scale.as_ptr().add(nid) as *mut f32),
-                        &mut *((*s).strat_scale.as_ptr().add(nid) as *mut f32),
-                    )
-                };
                 let mut sigma = vec![0.0f32; na * n];
-                match mode {
-                    Mode::Cfr(_) => normalize(reg.iter().map(|&x| x.max(0) as f32), na, n, &mut sigma),
-                    _ => normalize(strat.iter().map(|&x| x as f32), na, n, &mut sigma),
-                }
+                Self::average(&self.store[lvl], bi * self.tree.level_size[lvl] + offset, na, n, &mut sigma);
                 if *player != p {
                     if let Mode::Exploit(t) = &mode {
                         self.bend_all(t, actions, *player, board, &mut sigma);
@@ -585,7 +653,7 @@ impl Game {
                         for ((x, &s), &q) in r.iter_mut().zip(&sigma[a * n..]).zip(reach) {
                             *x = s * q;
                         }
-                        self.walk(sh, children[a], bi, p, &r, &mut v, mode);
+                        self.walk(children[a], bi, p, &r, &mut v, mode);
                         for (o, x) in out.iter_mut().zip(&v) {
                             *o += x;
                         }
@@ -594,7 +662,7 @@ impl Game {
                 }
                 let mut vals = vec![0.0f32; na * n];
                 for a in 0..na {
-                    self.walk(sh, children[a], bi, p, reach, &mut vals[a * n..(a + 1) * n], mode);
+                    self.walk(children[a], bi, p, reach, &mut vals[a * n..(a + 1) * n], mode);
                 }
                 if matches!(mode, Mode::BestResponse | Mode::Exploit(_)) {
                     out.copy_from_slice(&vals[..n]);
@@ -611,42 +679,14 @@ impl Game {
                         *o += x * s;
                     }
                 }
-                if let Mode::Cfr(d) = mode {
-                    let d = d[lvl];
-                    // 後悔値の更新 (vals を新しい累積値で上書き)
-                    let (kp, kn) = (*rs * d.pos, *rs * d.neg);
-                    let mut max = 0.0f32;
-                    for a in 0..na {
-                        for ((x, &o), &r) in vals[a * n..(a + 1) * n].iter_mut().zip(out.iter()).zip(&reg[a * n..]) {
-                            let r = r as f32;
-                            *x = *x - o + if r > 0.0 { r * kp } else { r * kn };
-                        }
-                    }
-                    if let Some(o) = &board.orbit {
-                        vals.chunks_mut(n).for_each(|v| o[p].even(v));
-                    }
-                    for &x in &vals {
-                        max = max.max(x.abs());
-                    }
-                    let k = if max > 0.0 { 32767.0 / max } else { 0.0 };
-                    *rs = max / 32767.0;
-                    for (r, &x) in reg.iter_mut().zip(&vals) {
-                        *r = (x * k + 0.5f32.copysign(x)) as i16;
-                    }
-                    let ks = *ss * d.strat;
-                    let mut max = 0.0f32;
-                    for (x, &s) in sigma.iter_mut().zip(strat.iter()) {
-                        *x += s as f32 * ks;
-                        max = max.max(*x);
-                    }
-                    let k = 65535.0 / max;
-                    *ss = max / 65535.0;
-                    for (s, &x) in strat.iter_mut().zip(&sigma) {
-                        *s = (x * k + 0.5) as u16;
-                    }
-                }
             }
         }
+    }
+
+    /// 手順 path の先の局面から始め、そこで street の合計額 to を選べるようにするための設定
+    pub fn start_at(&self, path: &[Step], to: f32) -> Result<(St, f32), String> {
+        let n = &self.tree.nodes[self.locate(path, None)?.ni];
+        Ok((n.st.ok_or("ここでは上げられません")?, n.street_start + to))
     }
 
     /// ルートからの手順をたどる。habit があれば、その側は癖のある打ち方をしてきたとみなす
@@ -703,24 +743,36 @@ impl Game {
 
     /// 相手が癖のある打ち方をする時の、各アクションの EV (以後は自分が最善に打つ前提)
     pub fn exploit(&self, path: &[Step], traits: &Traits, cards: [Card; 2]) -> Result<Vec<f32>, String> {
+        let all = self.exploit_all(path, traits)?;
+        all.into_iter().find(|h| h.cards == cards || h.cards == [cards[1], cards[0]]).map(|h| h.ev).ok_or("このハンドはレンジにないか、相手のレンジがありません".into())
+    }
+
+    /// 同じ計算を、今動く側の全部の手について返す
+    pub fn exploit_all(&self, path: &[Step], traits: &Traits) -> Result<Vec<Bent>, String> {
         let root = self.locate(path, None)?;
         let node = &self.tree.nodes[root.ni];
         let Kind::Action { player, children, .. } = &node.kind else { return Err("判断の場面ではありません".into()) };
         let p = *player;
         let at = self.locate(path, Some((1 - p, traits)))?;
-        let inv = cards.map(|c| c - c % 4 + (0..4u8).find(|&s| at.suit[s as usize] == c % 4).unwrap());
-        let h = self.players[p].cards.iter().position(|c| *c == inv || *c == [inv[1], inv[0]]).ok_or("このハンドはレンジにありません")?;
+        let board = self.levels[node.level][at.bi].mask;
         let opp = &at.reach[1 - p];
-        let den = self.compat(p, opp)[h];
-        if den <= 1e-9 {
-            return Err("相手のレンジがありません".into());
-        }
-        let mut v = vec![0.0; self.players[p].cards.len()];
-        Ok(children
+        let den = self.compat(p, opp);
+        let n = self.players[p].cards.len();
+        let evs: Vec<Vec<f32>> = children
             .iter()
             .map(|&c| {
+                let mut v = vec![0.0; n];
                 self.eval(c, at.bi, p, opp, &mut v, Mode::Exploit(*traits));
-                v[h] / den - self.pays[at.ni][p].sunk
+                v
+            })
+            .collect();
+        let sunk = self.pays[at.ni][p].sunk;
+        Ok((0..n)
+            .filter(|&h| den[h] > 1e-9 && self.players[p].mask[h] & board == 0)
+            .map(|h| Bent {
+                cards: self.players[p].cards[h].map(|c| c - c % 4 + at.suit[(c % 4) as usize]),
+                weight: at.reach[p][h] * den[h],
+                ev: evs.iter().map(|v| v[h] / den[h] - sunk).collect(),
             })
             .collect())
     }
@@ -892,8 +944,9 @@ fn try_zeroed<T: Clone + Default>(n: usize) -> Result<Vec<T>, String> {
     // 先に確保できるか試し、足りなければ落とさずにエラーを返す
     let mut probe: Vec<T> = Vec::new();
     probe.try_reserve_exact(n).map_err(|_| "メモリが足りません。ベットサイズやレンジを減らしてください".to_string())?;
-    probe.resize(n, T::default());
-    Ok(probe)
+    drop(probe);
+    // 0 で埋まった領域を OS からもらう。自分で埋めると、広いレンジでは 0.1 秒ほどかかる
+    Ok(vec![T::default(); n])
 }
 
 /// 列 (ハンド) ごとに合計 1 へ正規化。全部 0 なら均等
@@ -933,7 +986,7 @@ mod tests {
             rake: 0.0,
             rake_cap: 0.0,
             icm: None,
-            step: 0.0,
+            step: 0.0, start: None,
         }
     }
 
@@ -959,6 +1012,42 @@ mod tests {
         let mut g = Game::new(ranges, &parse_cards(board).unwrap(), c).unwrap();
         (0..it).for_each(|_| g.step());
         g
+    }
+
+    /// ストリートの途中から始めたゲームが、元のゲームの続きと同じ選択肢・同じ価値になること
+    #[test]
+    fn starting_midway_matches_the_full_game() {
+        let r = wide();
+        let c = cfg(10.0, 60.0, &[50.0], &[60.0]);
+        let g = solve([&r, &r], "Ks8d4h7c2s", &c, 600);
+        // OOP がベットした後の IP から始める
+        let path = [Step::Action(1)];
+        let full = g.query(&path).unwrap();
+        let size = |i: &NodeInfo| i.actions.iter().map(|a| format!("{a:?}")).collect::<Vec<_>>();
+        let Some(Action::Raise(to)) = full.actions.iter().find(|a| matches!(a, Action::Raise(_))).copied() else { panic!("{:?}", full.actions) };
+        let sub = |to: f32| {
+            let c = TreeConfig { start: Some(g.start_at(&path, to).unwrap()), ..c.clone() };
+            let hands = [0, 1].map(|p| full.hands[p].iter().map(|h| (h.cards, h.weight)).collect::<Hands>());
+            let mut s = Game::from_hands(hands, &parse_cards("Ks8d4h7c2s").unwrap(), &c).unwrap();
+            (0..600).for_each(|_| s.step());
+            s
+        };
+        let s = sub(to);
+        let i = s.query(&[]).unwrap();
+        assert_eq!((size(&i), i.pot, i.stacks, i.street_bets, i.player), (size(&full), full.pot, full.stacks, full.street_bets, full.player));
+        let value = |i: &NodeInfo| {
+            let h = &i.hands[i.player];
+            h.iter().map(|h| h.weight * h.matchups * h.ev).sum::<f32>() / h.iter().map(|h| h.weight * h.matchups).sum::<f32>()
+        };
+        assert!((value(&i) - value(&full)).abs() < 0.1, "{} {}", value(&i), value(&full));
+        assert!(s.exploitability().0 < 0.1, "{:?}", s.exploitability());
+        // 別の額にすると、その額に入れ替わり、相手はその額に応じられる
+        let s = sub(to + 7.0);
+        let i = s.query(&[]).unwrap();
+        assert_eq!(i.actions.len(), full.actions.len());
+        let a = i.actions.iter().position(|a| matches!(a, Action::Raise(x) if (x - to - 7.0).abs() < 1e-3)).unwrap();
+        let j = s.query(&[Step::Action(a)]).unwrap();
+        assert!(j.player == 0 && j.actions.len() >= 2 && (j.street_bets[1] - to - 7.0).abs() < 1e-3);
     }
 
     /// 理論解のあるゲーム: ポットベット 1 回、IP は「必勝」か「必敗」だけのレンジ。
@@ -1028,6 +1117,21 @@ mod tests {
         // 通常の局面でも、最善応答は均衡の値を下回らない
         let r = wide();
         let g = solve([&r, &r], "Kh7h2c5d", &cfg(10.0, 40.0, &[75.0], &[60.0]), 100);
+        // 癖がなければ、表に出している EV と手ごとに一致する (最善応答なので、下回ることはない)
+        let i = g.query(&[]).unwrap();
+        let all = g.exploit_all(&[], &Traits::default()).unwrap();
+        assert_eq!(all.len(), i.hands[i.player].iter().filter(|h| h.matchups > 1e-9).count());
+        let (mut gap, mut sum) = (0.0, 0.0);
+        for b in &all {
+            let h = i.hands[i.player].iter().find(|h| h.cards == b.cards).unwrap();
+            assert!((b.weight - h.weight * h.matchups).abs() <= 1e-4 * b.weight.max(1.0));
+            for (x, y) in b.ev.iter().zip(&h.action_ev) {
+                assert!(x - y > -0.02, "{x} {y}");
+                gap += b.weight * (x - y).abs();
+                sum += b.weight;
+            }
+        }
+        assert!(gap / sum < 0.15, "{}", gap / sum);
         let eq = g.value(0, Mode::Average);
         for p in crate::persona::PERSONAS {
             assert!(g.value(0, Mode::Exploit(p.traits)) > eq - 0.01, "{}", p.id);
@@ -1071,6 +1175,52 @@ mod tests {
             println!("{board} full {x:?} part {y:?}");
             assert!(x.0 < 0.1 && y.0 < 0.1 && (x.1 - y.1).abs() < 0.1, "{x:?} {y:?}");
         }
+    }
+
+    /// 速い計算が、単純な書き方の計算と同じ誤差と価値を出すこと。
+    /// 全ストリート、レイズやオールインのある木、対称なボード、レーキ、カードの一部だけを通る場合を含む
+    #[test]
+    fn fast_path_matches_the_reference() {
+        let (a, b) = (wide(), range(|s| if s.len() == 2 { 1.0 } else if s.ends_with('s') { 0.6 } else { 0.1 }));
+        let narrow = range(|s| (s.len() == 2 || s == "AKs" || s == "QJs" || s == "76s") as u8 as f32);
+        for (board, x, y, stack, part) in [
+            ("Kh7h2c7dTs", &a, &b, 60.0, [1, 1]),
+            ("3c3d3h2c2d", &b, &a, 12.0, [1, 1]),
+            ("Kh7h2h5h", &a, &b, 45.0, [1, 1]),
+            ("9c9d4s4h", &b, &a, 14.0, [2, 1]),
+            ("Qs8d3d", &narrow, &narrow, 40.0, [1, 1]),
+            ("9s8s4s", &narrow, &narrow, 9.0, [3, 3]),
+        ] {
+            let mut c = cfg(10.0, stack, &[40.0, 90.0], &[60.0]);
+            (c.rake, c.rake_cap) = (0.05, 1.5);
+            c.streets.iter_mut().flatten().for_each(|s| s.allin = stack < 20.0);
+            let mut g = Game::new([x, y], &parse_cards(board).unwrap(), &c).unwrap();
+            g.part = part;
+            for it in [1, 7, 30] {
+                while g.iterations < it {
+                    g.step();
+                }
+                let (f, r) = (g.exploitability(), g.exploitability_reference());
+                assert!((f.0 - r.0).abs() < 2e-4 && (f.1 - r.1).abs() < 2e-4 && (f.2 - r.2).abs() < 2e-4, "{board} {it} {f:?} {r:?}");
+            }
+            assert!(g.exploitability_reference().0 < 1.5, "{board} {:?}", g.exploitability_reference());
+        }
+    }
+
+    /// AVX2 のある機械と無い機械で、累積値まで完全に同じになること
+    #[test]
+    fn plain_and_wide_instructions_agree() {
+        let r = wide();
+        let run = |plain: bool| {
+            crate::simd::PLAIN.store(plain, std::sync::atomic::Ordering::Relaxed);
+            let g = solve([&r, &r], "Kh7h2h5h", &cfg(10.0, 45.0, &[40.0, 90.0], &[60.0]), 25);
+            let e = g.exploitability();
+            crate::simd::PLAIN.store(false, std::sync::atomic::Ordering::Relaxed);
+            (g, e)
+        };
+        let ((a, x), (b, y)) = (run(true), run(false));
+        assert_eq!(x, y);
+        assert!(a.store.iter().zip(&b.store).all(|(a, b)| a.regret == b.regret && a.strat == b.strat && a.regret_scale == b.regret_scale));
     }
 
     #[test]

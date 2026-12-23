@@ -10,7 +10,9 @@
 <body>
 <nav id="nav">
   <strong>KINKO</strong>
+  <button data-page="today">今日</button>
   <button data-page="play">対戦</button>
+  <button data-page="real">実践</button>
   <button data-page="lessons">レッスン</button>
   <button data-page="stats">成績と復習</button>
   <button data-page="records">対戦の記録</button>
@@ -20,7 +22,8 @@
   <button data-page="how">計算のしくみ</button>
   <small>学習用です。プレイ中の使用は、多くのポーカーサイトで禁止されています。</small>
 </nav>
-<main id="play"></main>
+<main id="today"></main>
+<main id="play" hidden></main>
 <main id="lessons" hidden></main>
 <main id="stats" hidden></main>
 <main id="records" hidden></main>

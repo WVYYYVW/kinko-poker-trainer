@@ -56,7 +56,7 @@ const entry = (t) => el('article.panel.word', null, el('h3', null, t.n, t.a.leng
 let find = () => {};
 
 export function initTerms(root) {
-  const list = el('div'), box = el('input', { type: 'search', placeholder: '用語を検索', 'aria-label': '用語を検索', style: 'width:320px', oninput: (e) => draw(e.target.value) });
+  const list = el('div'), basics = el('div'), box = el('input', { type: 'search', placeholder: '用語を検索', 'aria-label': '用語を検索', style: 'width:320px', oninput: (e) => draw(e.target.value) });
   const draw = (q) => {
     const k = q.trim().toLowerCase();
     const hit = TERMS.filter((t) => !k || [t.n, ...t.a, t.say, ...t.ex, t.use, t.miss || ''].some((x) => x.toLowerCase().includes(k)))
@@ -64,6 +64,7 @@ export function initTerms(root) {
       .sort((a, b) => (k ? [b, a].map((t) => [t.n, ...t.a].some((x) => x.toLowerCase().includes(k))).reduce((x, y) => x - y) : 0));
     list.replaceChildren(...(k ? [['見つかった用語', hit]] : GROUPS.map((g) => [g, hit.filter((t) => t.g === g)])).filter(([, v]) => v.length).map(([g, v]) =>
       el('section', null, el('h2', { style: 'margin-top:26px' }, g), el('div.words', null, v.map(entry)))));
+    basics.hidden = !!k; // 探している間は、結果が画面の外に出ないよう基本の表をしまう
     if (!hit.length) list.append(el('p.dim', null, '見つかりませんでした。別の言葉で試してください。'));
   };
   find = (t) => {
@@ -73,14 +74,13 @@ export function initTerms(root) {
     e?.classList.add('found');
   };
   const rows = (v) => el('dl', null, v.map(([a, b]) => el('div', null, el('dt', null, a), el('dd', null, b))));
-  root.replaceChildren(el('h1', null, '用語と基本'),
-    el('p', null, '本文の点線が付いた言葉は、押すと短い説明が出ます。ここではすべての用語を、具体例つきでまとめています。'),
-    box,
-    el('div.cols', { style: 'margin-top:28px' },
+  basics.append(el('div.cols', { style: 'margin-top:28px' },
       el('section', null, el('h2', null, 'ハンドの流れ'), rows(FLOW)),
       el('section', null, el('h2', null, '席の名前'), rows(POS))),
     el('h2', { style: 'margin-top:28px' }, '役の強さ (上ほど強い)'),
-    el('table', { style: 'max-width:720px' }, HANDS.map(([n, h, d]) => el('tr', null, el('td', null, el('b', null, n)), el('td', { style: 'text-align:left' }, c(h).map((x) => pc(x))), el('td', { style: 'text-align:left' }, d)))),
-    list);
+    el('table', { style: 'max-width:720px' }, HANDS.map(([n, h, d]) => el('tr', null, el('td', null, el('b', null, n)), el('td', { style: 'text-align:left' }, c(h).map((x) => pc(x))), el('td', { style: 'text-align:left' }, d)))));
+  root.replaceChildren(el('h1', null, '用語と基本'),
+    el('p', null, '本文の点線が付いた言葉は、押すと短い説明が出ます。ここではすべての用語を、具体例つきでまとめています。'),
+    box, basics, list);
   draw('');
 }

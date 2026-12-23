@@ -47,6 +47,9 @@ pub struct TreeConfig {
     /// ベット額の刻み (BB)。0 なら 0.01
     #[serde(default)]
     pub step: f32,
+    /// ストリートの途中から始める時の状態と、そこで決まったサイズの代わりに使う額 (ルートからの投資額)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start: Option<(St, f32)>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -75,6 +78,8 @@ pub struct Node {
     pub level: usize,
     /// このストリート開始時の投資額
     pub street_start: f32,
+    /// 行動する局面での進み具合
+    pub st: Option<St>,
 }
 
 pub struct Tree {
@@ -85,8 +90,9 @@ pub struct Tree {
     pub cfg: TreeConfig,
 }
 
-#[derive(Clone, Copy)]
-struct St {
+/// 行動する直前の、賭けの進み具合
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+pub struct St {
     street: usize,
     commit: [f32; 2],
     street_start: f32,
@@ -95,6 +101,13 @@ struct St {
     checked: bool,
     prev_aggr: Option<usize>,
     aggr: Option<usize>,
+}
+
+impl St {
+    /// 記録から読んだ値が、このストリートの状態としてありうるか
+    pub fn fits(&self, street: usize) -> bool {
+        self.street == street && self.to_act < 2 && [self.commit[0], self.commit[1], self.street_start].iter().all(|x| x.is_finite() && *x >= 0.0) && [self.prev_aggr, self.aggr].iter().flatten().all(|x| *x < 2)
+    }
 }
 
 const MAX_NODES: usize = 200_000;
@@ -125,7 +138,7 @@ impl Tree {
             prev_aggr: cfg.aggressor,
             aggr: None,
         };
-        t.add(st, root_street, n);
+        t.add(cfg.start.map_or(st, |s| s.0), root_street, n);
         if t.nodes.len() >= MAX_NODES {
             return Err("ベットサイズが多すぎます。減らしてください".into());
         }
@@ -133,7 +146,7 @@ impl Tree {
     }
 
     fn push(&mut self, kind: Kind, commit: [f32; 2], level: usize, street_start: f32) -> usize {
-        self.nodes.push(Node { kind, commit, level, street_start });
+        self.nodes.push(Node { kind, commit, level, street_start, st: None });
         self.nodes.len() - 1
     }
 
@@ -221,6 +234,14 @@ impl Tree {
                 }
             }
         }
+        if let (true, Some((_, c))) = (self.nodes.is_empty(), self.cfg.start) {
+            // 人が選んだ額。その額だけを使う場合を解くので、ほかのサイズは外す
+            let c = c.min(stack);
+            let x = c - st.street_start;
+            let a = if c >= stack - 1e-4 { Action::AllIn(x) } else if facing > 1e-4 { Action::Raise(x) } else { Action::Bet(x) };
+            acts.retain(|o| !matches!(o.0, Action::Bet(_) | Action::Raise(_) | Action::AllIn(_)));
+            acts.push((a, c));
+        }
         let level = st.street - root;
         let offset = self.level_size[level];
         let id = self.level_nodes[level];
@@ -250,6 +271,7 @@ impl Tree {
         }
         let actions = acts.into_iter().map(|x| x.0).collect();
         self.nodes[ni].kind = Kind::Action { player: me, actions, children, offset, id };
+        self.nodes[ni].st = Some(st);
         ni
     }
 }

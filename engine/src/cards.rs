@@ -92,8 +92,8 @@ pub fn hand_name(v: u32) -> &'static str {
     ["ハイカード", "ワンペア", "ツーペア", "スリーカード", "ストレート", "フラッシュ", "フルハウス", "フォーカード", "ストレートフラッシュ"][(v >> 26) as usize]
 }
 
-/// 5〜7 枚でできる最も強い役と、その役を作っているカード (キッカーは除く)
-pub fn made(cards: &[Card]) -> (u32, Vec<Card>) {
+/// 5〜7 枚でできる最も強い役の値と、その 5 枚
+fn best_five(cards: &[Card]) -> (u32, Vec<Card>) {
     let mut best = (0, 0u32);
     for m in 0u32..1 << cards.len() {
         if m.count_ones() == 5 {
@@ -103,7 +103,43 @@ pub fn made(cards: &[Card]) -> (u32, Vec<Card>) {
             }
         }
     }
-    let five: Vec<Card> = (0..cards.len()).filter(|i| best.1 >> i & 1 == 1).map(|i| cards[i]).collect();
+    (best.0, (0..cards.len()).filter(|i| best.1 >> i & 1 == 1).map(|i| cards[i]).collect())
+}
+
+/// 同じ名前の役どうしで勝負がついた時に、何の差で決まったか。win と lose は 7 枚ずつ
+pub fn decider(win: &[Card], lose: &[Card]) -> Option<String> {
+    let ((v, a), (w, b)) = (best_five(win), best_five(lose));
+    let kind = v >> 26;
+    if v == w || kind != w >> 26 {
+        return None;
+    }
+    let mark = |r: u8| ["2", "3", "4", "5", "6", "7", "8", "9", "10", "J", "Q", "K", "A"][r as usize];
+    // (枚数, 数字) を、比べる順に並べる
+    let parts = |five: &[Card]| {
+        let mut n = [0u8; 13];
+        five.iter().for_each(|c| n[(c / 4) as usize] += 1);
+        let mut p: Vec<(u8, u8)> = (0..13u8).filter(|&r| n[r as usize] > 0).map(|r| (n[r as usize], r)).collect();
+        p.sort_by(|x, y| y.cmp(x));
+        // A を 1 として使うストレートは、5 が一番上
+        if matches!(kind, 4 | 8) && p[0].1 == 12 && p[1].1 == 3 {
+            p.rotate_left(1);
+        }
+        p
+    };
+    let (n, x, y) = parts(&a).into_iter().zip(parts(&b)).find(|(x, y)| x.1 != y.1).map(|(x, y)| (x.0, mark(x.1), mark(y.1)))?;
+    Some(match (kind, n) {
+        (4 | 8, _) => format!("一番上の数字が {x} で、{y} より高い"),
+        (_, 1) if kind == 5 || kind == 0 => format!("高い札から比べて、{x} が {y} より強い"),
+        (_, 1) => format!("残りの札 (キッカー) の {x} が、{y} より強い"),
+        (_, 2) => format!("{x} のペアが、{y} のペアより強い"),
+        _ => format!("{x} が {n} 枚で、{y} の {n} 枚より強い"),
+    })
+}
+
+/// 5〜7 枚でできる最も強い役と、その役を作っているカード (キッカーは除く)
+pub fn made(cards: &[Card]) -> (u32, Vec<Card>) {
+    let best = best_five(cards);
+    let five = best.1;
     let top = five.iter().map(|c| c / 4).max();
     let core = five
         .iter()
@@ -115,6 +151,38 @@ pub fn made(cards: &[Card]) -> (u32, Vec<Card>) {
         })
         .collect();
     (best.0, core)
+}
+
+/// 今の役の呼び名。ボードだけでできているペアと、まだ完成していないフラッシュ・ストレートも書く
+pub fn describe(hole: [Card; 2], board: &[Card]) -> String {
+    let all = [&hole[..], board].concat();
+    let (v, core) = made(&all);
+    let mut name = if v >> 26 == 1 && !core.iter().any(|c| hole.contains(c)) { "ボードのペア".to_string() } else { hand_name(v).to_string() };
+    if board.len() < 3 || board.len() > 4 || v >> 26 >= 5 {
+        return name;
+    }
+    for s in 0..4 {
+        if all.iter().filter(|c| *c % 4 == s).count() == 4 && hole.iter().any(|c| c % 4 == s) {
+            // ボードに無い一番高いカードを自分が持っていれば、完成した時に一番強い
+            let top = (0..13).rev().map(|r| r * 4 + s).find(|c| !board.contains(c));
+            name += if top.is_some_and(|c| hole.contains(&c)) { " + ナッツフラッシュドロー" } else { " + フラッシュドロー" };
+        }
+    }
+    if v >> 26 < 4 {
+        let straight = |c: &[Card], r: u8| {
+            // スートをずらして、フラッシュと数えられないようにする
+            let m = c.iter().map(|x| x / 4).chain([r]).fold([0u8; 13], |mut a, x| { a[x as usize] = 1; a });
+            let run = |hi: i32| (0..5).all(|k| m[((hi - k + 13) % 13) as usize] == 1);
+            (3..13).rev().find(|&hi| run(hi))
+        };
+        let outs = (0..13u8).filter(|&r| !all.iter().any(|c| c / 4 == r) && straight(&all, r).is_some_and(|hi| straight(board, r) != Some(hi))).count();
+        name += match outs {
+            0 => "",
+            1 => " + ガットショット",
+            _ => " + ストレートドロー",
+        };
+    }
+    name
 }
 
 /// 残りのボードをすべて調べた、a の b に対する勝率 (引き分けは半分)
@@ -204,6 +272,19 @@ mod tests {
     }
 
     #[test]
+    fn deciders_name_the_difference() {
+        let c = |s: &str| parse_cards(s).unwrap();
+        let why = |a: &str, b: &str, board: &str| decider(&c(&format!("{a}{board}")), &c(&format!("{b}{board}")));
+        assert_eq!(why("AhKd", "7s7c", "2c5d9hJsAc"), Some("A のペアが、7 のペアより強い".into()));
+        assert_eq!(why("AhKd", "AsQc", "2c5d9hJsAc"), Some("残りの札 (キッカー) の K が、Q より強い".into()));
+        assert_eq!(why("7h7d", "2s2c", "2d7cAcAdKs"), Some("7 が 3 枚で、2 の 3 枚より強い".into()));
+        assert_eq!(why("6h7d", "As2c", "3c4d5hKsKc"), Some("一番上の数字が 7 で、5 より高い".into()));
+        assert_eq!(why("KhQh", "Jh9h", "2h5h8hAsAc"), Some("高い札から比べて、K が J より強い".into()));
+        assert_eq!(why("AhKd", "AsKc", "2c5d9hJsQc"), None);
+        assert_eq!(why("AhAd", "KsQc", "2c5d9hJsAc"), None);
+    }
+
+    #[test]
     fn five_card_frequencies_match_known_counts() {
         let mut n = [0u64; 9];
         for a in 0..52u64 {
@@ -271,6 +352,20 @@ mod tests {
         check("QcQsJhJdJc2s3s", "フルハウス", "QcQsJhJdJc");
         check("AhKhQh7h2hJcTd", "フラッシュ", "AhKhQh7h2h");
         let two = |s: &str| <[Card; 2]>::try_from(c(s)).unwrap();
+        for (h, b, name) in [
+            ("Ac4c", "Kc7c2d", "ハイカード + ナッツフラッシュドロー"),
+            ("Qc4c", "Kc7c2d", "ハイカード + フラッシュドロー"),
+            ("QcJd", "Tc9h2d", "ハイカード + ストレートドロー"),
+            ("Ah5d", "3c4h9d", "ハイカード + ガットショット"),
+            ("AhKd", "7c7d2s", "ボードのペア"),
+            ("7hKd", "7c8d2s", "ワンペア"),
+            ("AhKd", "QcJdTs", "ストレート"),
+            ("2h2d", "9cTdJsQh", "ワンペア"),
+            ("AcAd", "Kc7c2c9d", "ワンペア + ナッツフラッシュドロー"),
+            ("Ac4c", "Kc7c2d9s3h", "ハイカード"),
+        ] {
+            assert_eq!(describe(two(h), &c(b)), name, "{h} {b}");
+        }
         // AA 対 KK (スートの重なりなし) は約 81〜82%
         let e = share(&[], two("AhAd"), two("KcKs"));
         assert!((0.80..0.83).contains(&e), "{e}");

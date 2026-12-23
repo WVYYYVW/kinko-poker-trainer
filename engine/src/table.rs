@@ -2,20 +2,32 @@
 //! 乱数ごと複製して進めるので、先読みの結果と普通に進めた結果は同じになる。
 use crate::explain::Explain;
 use crate::play::{Past, Save, Session, View};
+use crate::progress::Progress;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 
-/// 「次のハンドへ」を表す番号
-const NEXT: usize = usize::MAX;
+/// 先へ進む操作
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Key {
+    Act(usize),
+    /// 好きな額で上げる (0.01BB 単位)
+    Raise(u32),
+    Next,
+}
+use Key::*;
+
+fn cents(x: f32) -> u32 {
+    (x * 100.0).round() as u32
+}
 
 type Outcome = Result<(Session, View), String>;
 
 struct State {
     session: Session,
     turn: u64,
-    done: HashMap<usize, Outcome>,
-    running: Option<usize>,
+    done: HashMap<Key, Outcome>,
+    running: Option<Key>,
     cancel: Arc<AtomicBool>,
     /// このハンドで人が判断する直前の局面。すぐ巻き戻せるように残す
     before: Vec<Session>,
@@ -28,8 +40,12 @@ struct Inner {
 
 pub struct Table(Arc<Inner>);
 
-fn advance(mut s: Session, key: usize) -> Outcome {
-    let v = if key == NEXT { s.next_hand()? } else { s.act(key)? };
+fn advance(mut s: Session, key: Key) -> Outcome {
+    let v = match key {
+        Next => s.next_hand()?,
+        Act(a) => s.act(a)?,
+        Raise(c) => s.raise_to(c as f32 / 100.0)?,
+    };
     Ok((s, v))
 }
 
@@ -48,8 +64,9 @@ impl Table {
 
     /// 記録から、past の分だけ進めた局面を作り直して始める。
     /// done = もう終わったハンドで、続き (次のハンド) だけが必要。計算の精度は要らない
-    pub fn resume(save: &Save, past: Vec<Past>, redraw: Option<(usize, u64)>, done: bool, seed: u64) -> Result<(Table, View), String> {
+    pub fn resume(save: &Save, past: Vec<Past>, redraw: Option<(usize, u64)>, done: bool, seed: u64, progress: Arc<Progress>) -> Result<(Table, View), String> {
         let mut s = Session::restore(save)?;
+        s.progress = progress;
         s.time_scale = if done { 0.0 } else { 1.0 };
         let v = s.replay(past, redraw, seed)?;
         s.time_scale = 1.0;
@@ -70,6 +87,7 @@ impl Table {
         };
         let r = r.and_then(|mut s| {
             s.time_scale = st.session.time_scale;
+            s.progress = st.session.progress.clone();
             s.cancel = Default::default();
             let v = s.replay(past, redraw, seed)?;
             Ok((s, v))
@@ -99,7 +117,13 @@ impl Table {
         st.running = None;
         st.cancel = Default::default();
         // 均衡でよく選ばれる順に調べる
-        let keys = if st.session.can_deal() { vec![NEXT] } else { st.session.likely_actions() };
+        let keys: Vec<Key> = if st.session.can_deal() {
+            vec![Next]
+        } else {
+            // 決まったサイズの後に、1 回で打てる額も調べる
+            let times = st.session.quick().into_iter().map(|x| Raise(cents(x)));
+            st.session.likely_actions().into_iter().map(Act).chain(times).collect()
+        };
         if keys.is_empty() {
             return;
         }
@@ -127,7 +151,7 @@ impl Table {
         });
     }
 
-    fn go(&self, key: usize) -> Result<View, String> {
+    fn go(&self, key: Key) -> Result<View, String> {
         let mut st = self.lock();
         while st.running == Some(key) {
             st = self.0.changed.wait(st).unwrap_or_else(|e| e.into_inner());
@@ -146,7 +170,7 @@ impl Table {
         // 失敗しても元の局面が残るので、続きから打てる
         let v = r.map(|(s, v)| {
             let old = std::mem::replace(&mut st.session, s);
-            if key == NEXT { st.before.clear() } else { st.before.push(old) }
+            if key == Next { st.before.clear() } else { st.before.push(old) }
             v
         });
         st.cancel.store(true, SeqCst);
@@ -155,11 +179,19 @@ impl Table {
     }
 
     pub fn act(&self, a: usize) -> Result<View, String> {
-        if a == NEXT { Err("そのアクションは選べません".into()) } else { self.go(a) }
+        self.go(Act(a))
+    }
+
+    /// 決まったサイズに無い額で上げる。よく使う倍率は先読みしてあり、それ以外はその場で計算する
+    pub fn raise_to(&self, to: f32) -> Result<View, String> {
+        if !(0.0..1e5).contains(&to) {
+            return Err("その額では上げられません".into());
+        }
+        self.go(Raise(cents(to)))
     }
 
     pub fn next_hand(&self) -> Result<View, String> {
-        self.go(NEXT)
+        self.go(Next)
     }
 
     pub fn explain(&self) -> Result<Explain, String> {
@@ -183,7 +215,7 @@ mod tests {
     use std::time::{Duration, Instant};
 
     fn session(seed: u64) -> Session {
-        let r = Rules { format: Format::Ring, players: 3, stack: 40.0, open: 2.5, ante: 0.0, rake: 0.05, rake_cap: 3.0, entrants: 0, level_hands: 10, stage: Stage::Start, opponent: "mixed".into(), custom: Default::default(), target: 1.5, limit: 3.0, two_sizes: false, skip_easy: true, focus: None, bb_ante: false, levels: vec![], seats: 0, prizes: vec![], paid: 0 };
+        let r = Rules { format: Format::Ring, players: 3, stack: 40.0, open: 2.5, raise: 0.0, ante: 0.0, chip: 0.0, rake: 0.05, rake_cap: 3.0, entrants: 0, level_hands: 10, stage: Stage::Start, opponent: "mixed".into(), custom: Default::default(), target: 1.5, limit: 3.0, two_sizes: false, skip_easy: true, focus: None, bb_ante: false, multiway: false, levels: vec![], seats: 0, prizes: vec![], paid: 0 };
         let mut s = Session::new(r, seed).unwrap();
         s.time_scale = 0.2;
         s
@@ -199,13 +231,16 @@ mod tests {
             let until = Instant::now() + Duration::from_secs(10);
             loop {
                 let n = v.decision.as_ref().map_or(1, |d| d.actions.len());
-                if t.lock().done.len() == n || Instant::now() > until {
+                if (0..n).all(|a| t.lock().done.contains_key(&Act(a))) || t.lock().done.contains_key(&Next) || Instant::now() > until {
                     break;
                 }
                 std::thread::sleep(Duration::from_millis(5));
             }
             let s = Instant::now();
-            v = if v.decision.is_some() { t.act(1).unwrap() } else { t.next_hand().unwrap() };
+            v = match &v.decision {
+                Some(d) => t.act(1.min(d.actions.len() - 1)).unwrap(),
+                None => t.next_hand().unwrap(),
+            };
             worst = worst.max(s.elapsed());
             post += (v.street != "preflop") as usize;
         }
@@ -227,6 +262,31 @@ mod tests {
         assert!(v.decision.is_some() || v.result.is_some());
     }
 
+    /// 1 回で打てる額は、考えている間に先読みが済んでいて、その額のまま場に出る
+    #[test]
+    fn quick_raises_are_ready() {
+        let (t, mut v) = Table::new(session(21)).unwrap();
+        let (mut tried, mut slow) = (0, 0);
+        for _ in 0..40 {
+            v = match v.decision.as_ref().map(|d| d.quick.clone()) {
+                Some(q) if !q.is_empty() && tried < 6 => {
+                    std::thread::sleep(Duration::from_millis(5000));
+                    let (n, to) = (v.log.len(), q[tried % q.len()]);
+                    let at = Instant::now();
+                    let w = t.raise_to(to).unwrap();
+                    slow += (at.elapsed() > Duration::from_millis(200)) as usize;
+                    assert!((w.log[n].amount - to).abs() < 0.011, "{} {to}", w.log[n].amount);
+                    tried += 1;
+                    w
+                }
+                Some(_) => t.act(0).unwrap(),
+                None => t.next_hand().unwrap(),
+            };
+        }
+        println!("{tried} 回中、待った回数 {slow}");
+        assert!(tried == 6 && slow <= 2, "{tried} {slow}");
+    }
+
     /// 同じハンドの中なら、計算をやり直さずに巻き戻して別の手を選べる
     #[test]
     fn rewinds_within_a_hand() {
@@ -236,7 +296,7 @@ mod tests {
             let mut stops = vec![];
             while v.decision.is_some() {
                 stops.push((v.log.len(), v.board.len(), v.decision.as_ref().unwrap().actions.len()));
-                v = t.act(1).unwrap();
+                v = t.act(1.min(v.decision.as_ref().unwrap().actions.len() - 1)).unwrap();
             }
             for (i, &(n, b, k)) in stops.iter().enumerate().rev() {
                 let at = Instant::now();
