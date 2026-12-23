@@ -1072,22 +1072,32 @@ impl Session {
             step: 0.1,
         };
         let mut game = Game::from_hands(hands, &h.board, &cfg)?;
-        let least = if scale > 0.0 { 24 } else { 1 };
+        // 広いレンジのフロップは 1 反復が重い。待ち時間が短い設定では、カードの一部ずつを通って反復を稼ぐ
+        let wide = game.bytes() > 250_000_000 && scale > 0.0;
+        if wide && limit[st] < 6.0 {
+            game.part = [3, 3];
+        }
+        let end = limit[st] * scale * if wide { 1.4 } else { 1.0 };
+        let least = if scale > 0.0 { 12 } else { 1 };
+        let block = 20.max(game.part[0] * game.part[1]) as u32;
         let t = Instant::now();
+        let spent = || t.elapsed().as_secs_f32();
         let mut acc;
         loop {
-            // 時間切れでも最低限の反復は確保する。結果だけが必要な作り直し (scale = 0) では 1 回で足りる
-            for _ in 0..20 {
+            // 誤差の計算も数反復ぶんの時間がかかるので、まとまって進むまでは測らない
+            let (from, begin) = (game.iterations, spent());
+            while game.iterations - from < block || spent() - begin < (end * 0.3).min(1.0) {
                 if cancel.load(Relaxed) {
                     return Err("取り消しました".into());
                 }
                 game.step();
-                if t.elapsed().as_secs_f32() > limit[st] * scale && game.iterations >= least {
+                // 時間切れでも最低限の反復は確保する。結果だけが必要な作り直し (scale = 0) では 1 回で足りる
+                if spent() > end && game.iterations >= least {
                     break;
                 }
             }
             acc = game.exploitability().0 / pot * 100.0;
-            if acc < target || t.elapsed().as_secs_f32() > limit[st] * scale {
+            if acc < target || spent() > end {
                 break;
             }
         }

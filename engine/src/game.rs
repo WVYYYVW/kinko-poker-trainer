@@ -71,13 +71,29 @@ impl Orbit {
     }
 }
 
+/// 強さ s のハンド。h = レンジの中の番号
+#[derive(Clone, Copy)]
+struct Ranked {
+    s: u32,
+    h: u16,
+    c: [Card; 2],
+}
+
+/// 盤面 m と重ならないハンドを弱い順に並べる
+fn ranked(p: &Player, m: u64) -> Vec<Ranked> {
+    let it = p.mask.iter().zip(&p.cards).enumerate().filter(|(_, (h, _))| *h & m == 0);
+    let mut v: Vec<Ranked> = it.map(|(i, (h, c))| Ranked { s: evaluate(h | m), h: i as u16, c: *c }).collect();
+    v.sort_unstable_by_key(|x| (x.s, x.h));
+    v
+}
+
 struct Board {
     mask: u64,
     deals: Vec<Deal>,
     /// この盤面で残っている対称性。無ければ None
     orbit: Option<Arc<[Orbit; 2]>>,
-    /// リバーのみ: 弱い順の (強さ, ハンド番号)
-    order: [Vec<(u32, u16)>; 2],
+    /// リバーのみ: 弱い順に並べたハンド
+    order: [Vec<Ranked>; 2],
     /// 両者の全ハンドの中での強さの順位 (0〜1)。使う時に計算する
     rank: OnceLock<[Vec<f32>; 2]>,
 }
@@ -102,6 +118,9 @@ pub struct Game {
     store: Vec<Store>,
     pays: Vec<[Pay; 2]>,
     pub iterations: u32,
+    /// 1 反復で通るカードの割合 (ターン 1/part[0]、リバー 1/part[1])。
+    /// 1 より大きくすると、同じ時間で多く反復できる代わりに、値の揺れが残る
+    pub part: [usize; 2],
 }
 
 /// 終端での損益。sunk はその時点で降りた場合の損益 (表示の基準)
@@ -115,7 +134,7 @@ struct Pay {
 
 #[derive(Clone, Copy, PartialEq)]
 enum Mode {
-    Cfr(Disc),
+    Cfr([Disc; 3]),
     BestResponse,
     Average,
     /// 相手がこの癖で打つ時の最善応答
@@ -281,19 +300,6 @@ fn layout(ranges: [Hands; 2], board: &[Card], with_order: bool) -> Result<Layout
     let players = players;
     let mut orbits: HashMap<Vec<(u8, u8)>, Arc<[Orbit; 2]>> = HashMap::new();
     let mut orbit = |s: &Vec<(u8, u8)>| (!s.is_empty()).then(|| orbits.entry(s.clone()).or_insert_with(|| Arc::new([0, 1].map(|p: usize| Orbit::new(&players[p], s)))).clone());
-    let order = |m: u64| -> [Vec<(u32, u16)>; 2] {
-        [0, 1].map(|p: usize| {
-            let mut v: Vec<(u32, u16)> = players[p]
-                .mask
-                .iter()
-                .enumerate()
-                .filter(|(_, h)| *h & m == 0)
-                .map(|(i, h)| (evaluate(h | m), i as u16))
-                .collect();
-            v.sort_unstable();
-            v
-        })
-    };
     let mut levels: Vec<Vec<Board>> = vec![vec![Board { mask, orbit: orbit(&root_sym), deals: vec![], order: Default::default(), rank: OnceLock::new() }]];
     let mut sym = vec![root_sym]; // 盤面ごとの対称性 (祖先すべてで成り立つもの)
     for _ in board.len()..5 {
@@ -323,7 +329,7 @@ fn layout(ranges: [Hands; 2], board: &[Card], with_order: bool) -> Result<Layout
         sym = next_sym;
     }
     if with_order {
-        levels.last_mut().unwrap().par_iter_mut().for_each(|b| b.order = order(b.mask));
+        levels.last_mut().unwrap().par_iter_mut().for_each(|b| b.order = [0, 1].map(|p: usize| ranked(&players[p], b.mask)));
     }
     Ok(Layout { players, levels })
 }
@@ -356,17 +362,26 @@ impl Game {
             });
         }
         let pays = tree.nodes.par_iter().map(|n| pay_table(&tree.cfg, n)).collect();
-        Ok(Game { tree, board: board.to_vec(), players: l.players, levels: l.levels, store, pays, iterations: 0 })
+        Ok(Game { tree, board: board.to_vec(), players: l.players, levels: l.levels, store, pays, iterations: 0, part: [1; 2] })
+    }
+
+    /// 戦略の表が占めるメモリ (バイト)
+    pub fn bytes(&self) -> usize {
+        self.store.iter().map(|s| s.regret.len() * 4).sum()
     }
 
     /// 1 反復 (両プレイヤーを交互に更新)
     pub fn step(&mut self) {
-        let t = self.iterations as f32;
-        let a = (t - 1.0).max(0.0).powf(1.5);
-        // 累積戦略は 4 の累乗回でリセットし、初期の粗い戦略を捨てる
-        let base = if self.iterations == 0 { 0 } else { 4u32.pow(self.iterations.ilog(4)) };
-        let g = (self.iterations - base) as f32;
-        let d = Disc { pos: a / (a + 1.0), neg: 0.5, strat: (g / (g + 1.0)).powi(3) };
+        // 一部のカードだけを通る時、先のストリートは通った回数で数える
+        let every = [1, self.part[0], self.part[0] * self.part[1]];
+        let d = every.map(|k| {
+            let n = self.iterations / k as u32;
+            let a = (n as f32 - 1.0).max(0.0).powf(1.5);
+            // 累積戦略は 4 の累乗回でリセットし、初期の粗い戦略を捨てる
+            let base = if n == 0 { 0 } else { 4u32.pow(n.ilog(4)) };
+            let g = (n - base) as f32;
+            Disc { pos: a / (a + 1.0), neg: 0.5, strat: (g / (g + 1.0)).powi(3) }
+        });
         for p in 0..2 {
             let reach = self.players[1 - p].weight.clone();
             let mut out = vec![0.0; self.players[p].cards.len()];
@@ -428,60 +443,56 @@ impl Game {
         }
     }
 
-    fn showdown_value(&self, p: usize, reach: &[f32], pay: Pay, order: &[Vec<(u32, u16)>; 2], out: &mut [f32]) {
-        let (me, op) = (&self.players[p], &self.players[1 - p]);
+    /// 強さの順に 1 回なめて、勝ち・負け・引き分けの重みを同時に数える
+    fn showdown_value(&self, p: usize, reach: &[f32], pay: Pay, order: &[Vec<Ranked>; 2], out: &mut [f32]) {
+        let me = &self.players[p];
         let (mine, theirs) = (&order[p], &order[1 - p]);
+        assert!(reach.len() == self.players[1 - p].cards.len() && out.len() == me.cards.len());
         out.fill(0.0);
+        // 添字を 63 で切ることで、範囲の検査を省く (カードは 0〜51)
+        let at = |c: u8| (c & 63) as usize;
+        // 安全性: Ranked::h は作る時に、それぞれのレンジの添字から取っている (上の assert で長さも確認済み)
+        let weight = |x: &Ranked| unsafe { *reach.get_unchecked(x.h as usize) as f64 };
+        let mut all = [0.0f64; 64];
+        let mut total = 0.0f64;
+        for x in theirs {
+            let r = weight(x);
+            total += r;
+            all[at(x.c[0])] += r;
+            all[at(x.c[1])] += r;
+        }
+        if total <= 0.0 {
+            return;
+        }
         let (win, lose, tie) = (pay.win as f64, pay.lose as f64, pay.tie as f64);
-        let mut by = [0.0f64; 52];
-        let mut sum = 0.0f64;
-        let mut j = 0;
-        // 勝ち: 自分より弱い相手
-        for &(s, h) in mine {
-            while j < theirs.len() && theirs[j].0 < s {
-                let o = theirs[j].1 as usize;
-                let r = reach[o] as f64;
-                sum += r;
-                by[op.cards[o][0] as usize] += r;
-                by[op.cards[o][1] as usize] += r;
+        // less = 自分より弱い相手、upto = 自分以下の相手
+        let (mut less, mut upto) = ([0.0f64; 64], [0.0f64; 64]);
+        let (mut sl, mut su, mut i, mut j) = (0.0f64, 0.0f64, 0, 0);
+        for x in mine {
+            while i < theirs.len() && theirs[i].s < x.s {
+                let r = weight(&theirs[i]);
+                sl += r;
+                less[at(theirs[i].c[0])] += r;
+                less[at(theirs[i].c[1])] += r;
+                i += 1;
+            }
+            while j < theirs.len() && theirs[j].s <= x.s {
+                let r = weight(&theirs[j]);
+                su += r;
+                upto[at(theirs[j].c[0])] += r;
+                upto[at(theirs[j].c[1])] += r;
                 j += 1;
             }
-            let c = me.cards[h as usize];
-            let w = sum - by[c[0] as usize] - by[c[1] as usize];
-            out[h as usize] = ((win - tie) * w) as f32;
-        }
-        by = [0.0; 52];
-        sum = 0.0;
-        let mut j = theirs.len();
-        // 負け: 自分より強い相手
-        for &(s, h) in mine.iter().rev() {
-            while j > 0 && theirs[j - 1].0 > s {
-                j -= 1;
-                let o = theirs[j].1 as usize;
-                let r = reach[o] as f64;
-                sum += r;
-                by[op.cards[o][0] as usize] += r;
-                by[op.cards[o][1] as usize] += r;
+            let (a, b) = (at(x.c[0]), at(x.c[1]));
+            let w = sl - less[a] - less[b];
+            let l = (total - su) - (all[a] - upto[a]) - (all[b] - upto[b]);
+            let mut v = win * w + lose * l;
+            if tie != 0.0 {
+                let same = me.same[x.h as usize];
+                let same = if same == NONE { 0.0 } else { reach[same as usize] as f64 };
+                v += tie * ((su - sl) - (upto[a] - less[a]) - (upto[b] - less[b]) + same);
             }
-            let c = me.cards[h as usize];
-            let l = sum - by[c[0] as usize] - by[c[1] as usize];
-            out[h as usize] += ((lose - tie) * l) as f32;
-        }
-        if tie != 0.0 {
-            while j > 0 {
-                j -= 1;
-                let o = theirs[j].1 as usize;
-                let r = reach[o] as f64;
-                sum += r;
-                by[op.cards[o][0] as usize] += r;
-                by[op.cards[o][1] as usize] += r;
-            }
-            for &(_, h) in mine {
-                let h = h as usize;
-                let c = me.cards[h];
-                let same = if me.same[h] == NONE { 0.0 } else { reach[me.same[h] as usize] as f64 };
-                out[h] += (tie * (sum - by[c[0] as usize] - by[c[1] as usize] + same)) as f32;
-            }
+            unsafe { *out.get_unchecked_mut(x.h as usize) = v as f32 };
         }
     }
 
@@ -517,9 +528,19 @@ impl Game {
                     }
                     v
                 };
-                let vs: Vec<Vec<f32>> = if lvl == 0 { board.deals.par_iter().map(run).collect() } else { board.deals.iter().map(run).collect() };
+                // ターンは一部だけを順番に回す。1 周すれば全部のカードを同じ回数ずつ通る
+                let (part, turn) = match mode {
+                    Mode::Cfr(_) if lvl == 0 => (self.part[0], self.iterations as usize),
+                    Mode::Cfr(_) => (self.part[1], self.iterations as usize / self.part[0]),
+                    _ => (1, 0),
+                };
+                let mine = |i: usize| i % part == turn % part;
+                let pick = |(i, d): (usize, &Deal)| if mine(i) { run(d) } else { vec![] };
+                let vs: Vec<Vec<f32>> = if lvl <= 1 { board.deals.par_iter().enumerate().map(pick).collect() } else { board.deals.iter().enumerate().map(pick).collect() };
                 out.fill(0.0);
-                for (d, v) in board.deals.iter().zip(&vs) {
+                let count = |d: &Deal| 1 + d.iso.len();
+                let (all, seen) = board.deals.iter().enumerate().fold((0, 0), |(a, s), (i, d)| (a + count(d), s + if mine(i) { count(d) } else { 0 }));
+                for (d, v) in board.deals.iter().zip(&vs).filter(|x| !x.1.is_empty()) {
                     for (o, x) in out.iter_mut().zip(v) {
                         *o += x;
                     }
@@ -530,7 +551,7 @@ impl Game {
                         }
                     }
                 }
-                let f = 1.0 / (52 - 4 - board.mask.count_ones()) as f32;
+                let f = all as f32 / seen as f32 / (52 - 4 - board.mask.count_ones()) as f32;
                 out.iter_mut().for_each(|x| *x *= f);
             }
             Kind::Action { player, actions, children, offset, id } => {
@@ -591,6 +612,7 @@ impl Game {
                     }
                 }
                 if let Mode::Cfr(d) = mode {
+                    let d = d[lvl];
                     // 後悔値の更新 (vals を新しい累積値で上書き)
                     let (kp, kn) = (*rs * d.pos, *rs * d.neg);
                     let mut max = 0.0f32;
@@ -817,12 +839,7 @@ impl Game {
         let r = boards
             .par_iter()
             .fold(zero, |mut acc, &m| {
-                let order: [Vec<(u32, u16)>; 2] = [0, 1].map(|p: usize| {
-                    let it = self.players[p].mask.iter().enumerate();
-                    let mut v: Vec<_> = it.filter(|(_, h)| *h & m == 0).map(|(i, h)| (evaluate(h | m), i as u16)).collect();
-                    v.sort_unstable();
-                    v
-                });
+                let order = [0, 1].map(|p: usize| ranked(&self.players[p], m));
                 for p in 0..2 {
                     let op: Vec<f32> =
                         self.players[1 - p].mask.iter().zip(&reach[1 - p]).map(|(h, &r)| if h & m == 0 { r } else { 0.0 }).collect();
@@ -1037,6 +1054,22 @@ mod tests {
                 }
                 assert!((x - out[h] as f64).abs() < 0.01, "{x} {}", out[h]);
             }
+        }
+    }
+
+    /// カードの一部ずつを通る計算でも、全部を通る計算と同じ均衡に近づく
+    #[test]
+    fn partial_cards_reach_the_same_equilibrium() {
+        let (a, b) = (range(|s| (s.len() == 2 || s == "AKs" || s == "QJs") as u8 as f32), range(|s| (s.len() == 2 || s == "AQo" || s == "T9s") as u8 as f32));
+        for board in ["Kh7d2c", "9s8s4h"] {
+            let c = cfg(10.0, 40.0, &[75.0], &[]);
+            let full = solve([&a, &b], board, &c, 120);
+            let mut part = Game::new([&a, &b], &parse_cards(board).unwrap(), &c).unwrap();
+            part.part = [3, 3];
+            (0..900).for_each(|_| part.step());
+            let (x, y) = (full.exploitability(), part.exploitability());
+            println!("{board} full {x:?} part {y:?}");
+            assert!(x.0 < 0.1 && y.0 < 0.1 && (x.1 - y.1).abs() < 0.1, "{x:?} {y:?}");
         }
     }
 

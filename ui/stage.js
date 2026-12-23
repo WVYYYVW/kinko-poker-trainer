@@ -255,7 +255,7 @@ export class Stage {
   }
 
   async step(f) {
-    const [lead, hold] = TIME[f.type];
+    const [lead, hold] = TIME[f.type] ?? TIME.call;
     const o = f.pos !== undefined && this.seats.get(f.pos);
     if (o) {
       // 自分の行動は選んだ瞬間に出す

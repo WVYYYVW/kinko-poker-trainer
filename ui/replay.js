@@ -51,7 +51,7 @@ export function buildFrames(v) {
    lead = 手番が光ってから行動するまで、hold = 動きが済んでから次に進むまで (ミリ秒、標準の速さ)。
    チップを出す行動には、この間に 430 ミリ秒の移動が入る */
 export const TIME = {
-  deal: [0, 900], fold: [150, 230], check: [190, 290], call: [190, 150], bet: [240, 260], raise: [240, 280], allin: [260, 520],
+  deal: [0, 900], fold: [150, 230], check: [190, 290], call: [190, 150], limp: [190, 150], bet: [240, 260], raise: [240, 280], allin: [260, 520],
   gather: [40, 190], board: [0, 230], reveal: [120, 800], win: [160, 1050],
 };
 export const SPEEDS = { slow: ['ゆっくり', 1.6], normal: ['標準', 1], fast: ['速い', 0.6], off: ['動きなし', 0] };

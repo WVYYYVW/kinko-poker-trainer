@@ -16,13 +16,13 @@ const PRESET = {
 const ladder = (rows) => rows.map(([sb, bb, hands]) => ({ bb: bb / rows[0][1], sb: sb / bb, hands }));
 const steps = (n, hands) => [[100, 200], [200, 300], [200, 400], [300, 600], [500, 1000], [800, 1600], [1000, 2000], [1500, 3000], [2000, 4000], [2500, 5000], [3000, 6000], [4000, 8000], [5000, 10000]].slice(0, n).map((x, i) => [...x, hands(i)]);
 /** よく遊ばれている対戦形式。分で決まるブラインドの間隔は、3 分 = 6 ハンド、2 分 = 4 ハンドとして換算 */
-const SHORT = { ...PRESET.mtt, ante: 1, bb_ante: true, open: 2, chip: 200, seats: 4 };
+const SHORT = { ...PRESET.mtt, ante: 1, bb_ante: true, open: 1, chip: 200, seats: 4 };
 const MATCHES = [
   { id: 'short', name: '短期決戦トーナメント', about: '12 人、40BB。4 人卓で始まり、残り 6 人で 1 卓に。6 位まで入賞', rules: { ...SHORT, entrants: 12, stack: 40, levels: ladder(steps(13, (i) => (i > 9 ? 4 : 6))), prizes: [25, 17, 10, 5, 4, 3], paid: 6 } },
   { id: 'short_hard', name: '短期決戦トーナメント・上級', about: '12 人、50BB。序盤のブラインドが速く上がり、後半が長い。6 位まで入賞', rules: { ...SHORT, entrants: 12, stack: 50, levels: ladder(steps(13, (i) => (i < 3 ? 4 : 6))), prizes: [12, 8, 5, 3, 2, 2], paid: 6 } },
   { id: 'short_easy', name: '短期決戦トーナメント・入門', about: '8 人、40BB。4 人卓で始まり、残り 6 人で 1 卓に。4 位まで入賞', rules: { ...SHORT, entrants: 8, stack: 40, levels: ladder(steps(9, (i) => (i > 5 ? 4 : 6))), prizes: [32, 23, 14, 7, 2, 2, 1], paid: 4 } },
-  { id: 'deep', name: 'アンティ付きディープリング', about: '6 人、250BB。全員が毎回 0.5BB のアンティを払うので、参加する価値が高い。レーキ 5%', rules: { ...PRESET.ring, stack: 250, ante: 0.5, open: 3, rake: 0.05, rake_cap: 20 } },
-  { id: 'winner', name: '1 位総取り S&G', about: '6 人、25BB。賞は 1 位だけ。浅いスタックで始まる短い勝負', rules: { ...PRESET.sng, players: 6, stack: 25, ante: 0.125, open: 2, chip: 200, level_hands: 8, prizes: [1], paid: 1 } },
+  { id: 'deep', name: 'アンティ付きディープリング', about: '6 人、250BB。全員が毎回 0.5BB のアンティを払うので、参加する価値が高い。レーキ 5%', rules: { ...PRESET.ring, stack: 250, ante: 0.5, open: 1, rake: 0.05, rake_cap: 20 } },
+  { id: 'winner', name: '1 位総取り S&G', about: '6 人、25BB。賞は 1 位だけ。浅いスタックで始まる短い勝負', rules: { ...PRESET.sng, players: 6, stack: 25, ante: 0.125, open: 1, chip: 200, level_hands: 8, prizes: [1], paid: 1 } },
 ];
 /** 記録に付ける名前。形式のルールを変えていたら、それも書く */
 const titleOf = () => {
@@ -39,7 +39,7 @@ const ABOUT = {
 };
 let root, rules, view, busy = false, instant = store.get('instant', true), auto = store.get('auto', true), hint = null, open = null, hinted = new Set(), lesson = null;
 let motion = store.get('motion', matchMedia('(prefers-reduced-motion: reduce)').matches ? 'off' : 'normal');
-let shown = { hand: -1, n: 0, graded: 0 }, ui = null, playing = false, quiet = 0, drawer = store.get('drawer', false);
+let shown = { hand: -1, n: 0, graded: 0 }, ui = null, playing = false, quiet = 0, drawer = store.get('drawer', false), popped = false;
 
 /** 金額の単位。チップの数は「BB の何倍か」に、今のレベルの 1BB のチップ数を掛けて出す */
 let unit = store.get('unit', 'bb');
@@ -163,8 +163,8 @@ function setup() {
       speedOf() === 'manual' && input('許容する誤差 (ポット比 %)', 'target', { min: 0.05, max: 10, step: 0.05 }, '小さいほど正確。時間内に届かなければ、その時点の結果を使い、実際の誤差を採点に表示します'),
       speedOf() === 'manual' && input('フロップ計算の上限 (秒)', 'limit', { min: 0.5, max: 300, step: 0.5 }),
       speedOf() === 'manual' && el('label.check', null, el('input', { type: 'checkbox', checked: rules.two_sizes, onchange: (e) => { rules.two_sizes = e.target.checked; } }), 'フロップのベットサイズを 2 種類にする'),
-      el('label', null, el('span', null, '採点の表示'), el('select', { onchange: (e) => { instant = e.target.value === '1'; } },
-        el('option', { value: '1', selected: instant }, 'アクションごと'), el('option', { value: '0', selected: !instant }, 'ハンドの終了後'))),
+      el('label', null, el('span', null, '採点と分析を出す時'), el('select', { onchange: (e) => setWhen(e.target.value === '1') },
+        el('option', { value: '1', selected: instant }, '操作のたびに'), el('option', { value: '0', selected: !instant }, 'ハンドの最後にまとめて')), el('small', null, 'プレイ中も、画面の上で切り替えられます')),
       el('label.check', null, el('input', { type: 'checkbox', checked: rules.skip_easy, onchange: (e) => { rules.skip_easy = e.target.checked; } }), '明らかなフォールドは自動で飛ばす'),
       el('label.check', null, el('input', { type: 'checkbox', checked: auto, onchange: (e) => { auto = e.target.checked; } }), '正しく降りたら、すぐ次のハンドへ進む')),
     f !== 'ring' && rules.levels.length > 0 && el('p.dim', null, 'ブラインドの進み方: ', rules.levels.map((l) => `${whole(l.sb * l.bb * rules.chip)}/${whole(l.bb * rules.chip)} (${l.hands} ハンド)`).join(' → ')),
@@ -182,6 +182,7 @@ function setup() {
 // ---- 卓の画面。最初の 1 回だけ組み立て、あとは中身を入れ替える
 function enter() {
   if (ui) return;
+  shown = { hand: -1, n: 0, graded: 0 }; // 前の対戦と同じハンド番号でも、席から描き直す
   const stage = new Stage();
   stage.money = money;
   stage.unit = () => (unit === 'chip' ? '' : ' BB');
@@ -193,10 +194,12 @@ function enter() {
   stage.node.append(ui.pad, ui.log, ui.mark, ui.units);
   stage.box.addEventListener('click', (e) => { if (playing && !e.target.closest('button')) stop(); });
   const speed = el('select', { 'aria-label': '動きの速さ', onchange: (e) => { motion = e.target.value; store.set('motion', motion); e.target.blur(); } }, Object.entries(SPEEDS).map(([v, [t]]) => el('option', { value: v, selected: v === motion }, `動き: ${t}`)));
+  const when = el('select', { 'aria-label': '採点と分析を出す時', title: '採点と分析を、操作のたびに出すか、ハンドの最後にまとめて出すか', onchange: (e) => { e.target.blur(); setWhen(e.target.value === '1'); } },
+    el('option', { value: '1', selected: instant }, '採点: 操作ごと'), el('option', { value: '0', selected: !instant }, '採点: 最後に'));
   root.replaceChildren(
     el('header.bar', null,
       el('button', { 'aria-label': 'メニューを開く', title: 'メニュー', onclick: () => document.body.classList.toggle('menu') }, '☰'), ui.head, ui.note,
-      el('div.tools', null, speed, ui.hint, ui.more, el('button', { onclick: setup }, 'ルールを変える'))),
+      el('div.tools', null, when, speed, ui.hint, ui.more, el('button', { onclick: setup }, 'ルールを変える'))),
     el('div.floor', null, stage.box, ui.side));
   root.classList.add('arena');
 }
@@ -206,7 +209,17 @@ function leave() {
   root.classList.remove('arena');
   document.body.classList.remove('menu');
 }
+/** 採点と分析を出す時。操作ごとなら分析欄を開いたまま、まとめてならハンドが終わるまで閉じておく */
+function setWhen(each) {
+  instant = each;
+  store.set('instant', each);
+  popped = false;
+  drawer = each;
+  store.set('drawer', each);
+  if (ui && !root.hidden) render();
+}
 function toggle(on = !drawer) {
+  popped = false;
   drawer = on;
   store.set('drawer', on);
   render();
@@ -220,6 +233,7 @@ async function update(v) {
   enter();
   const mine = ui;
   const r = v.records.at(-1);
+  if (popped && !v.result) { popped = false; drawer = store.get('drawer', false); }
   if (shown.hand !== v.hand_no) { shown = { hand: v.hand_no, n: 0, graded: 0 }; kept = redo = false; ui.stage.setup(v); }
   if (v.result && !kept) {
     kept = true;
@@ -233,7 +247,10 @@ async function update(v) {
   // 正しいプリフロップのフォールドは振り返る点が少ないので、止めずに次へ
   if (auto && instant && !redo && v.result && !v.finished && v.records.length === 1 && r.street === 'preflop' && r.choices[r.chosen].action === 'fold' && ['best', 'good'].includes(r.grade)) return call('play_next');
   await play(buildFrames(v));
-  if (ui === mine) render();
+  if (ui !== mine) return;
+  // まとめて見る設定では、ハンドが終わった時に分析欄を開いて全部の判断を並べる
+  if (!instant && v.result && v.records.length && !drawer) drawer = popped = true;
+  render();
 }
 
 /** まだ見せていないコマだけを再生する */
@@ -243,13 +260,20 @@ async function play(frames) {
   playing = true;
   render();
   ui.stage.onframe = (f) => { if (ui === mine) { shown.at = f.i; trail(f.i); } };
-  await ui.stage.play(frames.slice(Math.min(from, frames.length - 1)), from >= frames.length ? 0 : SPEEDS[motion]?.[1] ?? 1);
+  try {
+    await ui.stage.play(frames.slice(Math.min(from, frames.length - 1)), from >= frames.length ? 0 : SPEEDS[motion]?.[1] ?? 1);
+  } catch (e) {
+    // 動きの表示に失敗しても、対戦は止めない。最後の状態だけを描いて先へ進む
+    console.error(e);
+    if (ui === mine) { try { ui.stage.paint(frames.at(-1)); shown.at = frames.at(-1).i; } catch (x) { console.error(x); } }
+  }
   if (ui === mine) playing = false;
 }
 
 /** 行動した直後に、採点だけを短く出す。詳しくは分析で見る */
 function grade(r) {
-  const e = el('div', null, el('b.' + r.grade, null, GRADE[r.grade]), r.loss >= 0.05 && el('span', null, `EV −${r.loss.toFixed(2)}BB`));
+  const top = r.choices.reduce((b, c) => (c.ev > b.ev ? c : b));
+  const e = el('div', null, el('p', null, el('b.' + r.grade, null, GRADE[r.grade]), r.loss >= 0.05 && ` EV −${r.loss.toFixed(2)}BB`), r.loss >= 0.05 && el('p', null, `一番良い手は${actionLabel(top.action, top.amount, money)}`));
   ui.mark.replaceChildren(e);
   e.animate([{ opacity: 0, transform: 'translateY(8px)' }, { opacity: 1, transform: 'none', offset: 0.08 }, { opacity: 1, offset: 0.85 }, { opacity: 0 }], { duration: 2400, fill: 'forwards' });
 }
@@ -268,7 +292,7 @@ async function call(cmd, args) {
     const amount = action === 'call' ? me.bet + view.decision.to_call : action === 'fold' || action === 'check' ? 0 : x;
     view = { ...view, decision: null, log: [...view.log, { street: view.street, pos: me.pos, action, amount }] };
     ui.stage.view = view;
-    moving = play(buildFrames(view));
+    moving = Promise.resolve().then(() => play(buildFrames(view))).catch((e) => { console.error(e); if (ui === mine) playing = false; });
   } else render();
   slow = setTimeout(() => ui === mine && ui.pad.replaceChildren(el('p.wait', null, cmd === 'play_next' ? '次のハンドを配っています' : '相手が考えています')), moving ? 650 : 200);
   let v, error;
@@ -514,15 +538,31 @@ function side() {
     if (hint) out.push(checkList(hint.checks), el('h2', null, 'Claude に解説してもらう'), askClaude(hint.prompt));
     else out.push(el('p.dim', null, '行動する前でも、理由の検証結果と Claude に渡すデータを見られます。答えが分かるため、成績には「ヒントあり」と記録します。'), el('button', { onclick: askHint }, 'ヒントを見る'));
   }
-  if (rs.length && (instant || view.result)) {
-    const i = open ?? rs.length - 1;
-    out.push(el('h2', null, '採点'), el('div.row', null, rs.map((r, k) =>
-      el('button', { 'aria-pressed': String(k === i), onclick: () => { if (look) return step(frameOf(k)); open = k; render(); } }, `${STREET[r.street]} `, el('span', null, GRADE[r.grade])))), recordView(rs[i], unit === 'chip' ? (x) => `${money(x)} (${num(x)}BB)` : num));
-  } else if (!view.decision || playing) out.push(el('p.dim', null, view.result && !playing ? 'このハンドでは判断する場面がありませんでした。' : '採点は、行動の後にここへ出ます。'));
+  if (rs.length && (instant || (view.result && !playing))) {
+    const i = open ?? (instant || look ? rs.length - 1 : worstOf(rs));
+    const all = view.result && rs.length > 1;
+    if (all) out.push(summary(rs, i));
+    if (all) out.push(el('h2', null, `${STREET[rs[i].street]}の判断`));
+    else out.push(el('h2', null, '採点'), el('div.row', null, rs.map((r, k) =>
+      el('button', { 'aria-pressed': String(k === i), onclick: () => { if (look) return step(frameOf(k)); open = k; render(); } }, `${STREET[r.street]} `, el('span', null, GRADE[r.grade])))));
+    out.push(recordView(rs[i], unit === 'chip' ? (x) => `${money(x)} (${num(x)}BB)` : num));
+  } else if (!view.decision || playing) out.push(el('p.dim', null, view.result && !playing ? 'このハンドでは判断する場面がありませんでした。' : instant ? '採点は、行動の後にここへ出ます。' : '採点と分析は、ハンドが終わってからまとめて出ます。'));
   if (view.result && !playing) out.push(el('details.secret', null, el('summary', null, 'この卓の相手の性格 (答え合わせ)'),
     el('p.dim', null, '同じ相手と打ち続けるので、読む練習を続けたい時は開かずに進めてください。'),
     el('dl', null, view.seats.filter((x) => x.character).map((x) => [el('dt', null, `${x.name}　${x.character.kind}`), el('dd', null, x.character.about + (x.character.tilted ? '。このハンドでは荒れていました' : ''))]))));
   return out;
+}
+
+const worstOf = (rs) => rs.reduce((b, r, i) => (r.loss / r.pot > rs[b].loss / rs[b].pot ? i : b), 0);
+/** ハンド全体のまとめ。行を押すと、その判断の詳しい分析に切り替わる */
+function summary(rs, now) {
+  const show = (c) => actionLabel(c.action, c.amount, money), total = rs.reduce((s, r) => s + r.loss, 0);
+  return el('div.recap', null, el('h2', null, 'このハンドの判断'), el('table', null, el('tr', null, ['場面', 'あなた', '一番良い手', 'EV ロス', '採点'].map((x) => el('th', null, withTerms(x)))),
+    rs.map((r, k) => {
+      const best = r.choices.reduce((b, c) => (c.ev > b.ev ? c : b));
+      return el('tr' + (k === now ? '.chosen' : ''), { onclick: () => { if (look) return step(frameOf(k)); open = k; render(); } },
+        el('td', null, STREET[r.street]), el('td', null, show(r.choices[r.chosen])), el('td', null, r.loss < 0.005 ? '同じ' : show(best)), el('td', null, r.loss < 0.005 ? '0' : r.loss.toFixed(2)), el('td', null, el('span.grade.' + r.grade, null, GRADE[r.grade])));
+    })), el('p.dim', null, total < 0.005 ? '損をした判断はありません。' : `EV ロスの合計は ${total.toFixed(2)}BB です。行を押すと、詳しい分析が下に出ます。`));
 }
 
 /** k 番目の判断をしたコマ */
