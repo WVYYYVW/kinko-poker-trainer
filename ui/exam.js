@@ -8,7 +8,9 @@ import { recordView } from './study.js';
 import { gradeOf, share, mean } from './measure.js';
 import { withTerms } from './terms.js';
 
-const FORMS = 5;
+/** 問題の版。exam.json を作り直したら増やす (前の版で受けた答えを、今の問題で採点しないため) */
+const FORMS = 5, SET = 2;
+export const current = (x) => (x.set || 1) === SET;
 const PARTS = { pre: 'プリフロップ', flop: 'フロップ', turn: 'ターン', river: 'リバー' };
 const partOf = (x) => (x.r.street === 'preflop' ? 'pre' : x.r.street);
 let pool = null;
@@ -16,8 +18,8 @@ const load = async () => { pool ||= await (await fetch('exam.json')).json(); ret
 
 export const results = () => store.get('exams', []);
 /** 解いている途中のテスト { form, picks } */
-export const unfinished = () => store.get('exam_now', null);
-const nextForm = () => { const v = results(); return v.length ? (v.at(-1).form + 1) % FORMS : 0; };
+export const unfinished = () => { const x = store.get('exam_now', null); return x && current(x) ? x : null; };
+const nextForm = () => { const v = results(); return v.length && current(v.at(-1)) ? (v.at(-1).form + 1) % FORMS : 0; };
 
 const minus = (x) => `${x < -0.5 ? '−' : ''}${Math.abs(x).toFixed(0)}`, points = (x) => `${minus(x)} 点`;
 const best = (r) => Math.max(...r.choices.map((c) => c.ev));
@@ -60,7 +62,7 @@ export async function startExam(root, back) {
   root.replaceChildren(el('p.dim', null, '問題を読んでいます…'));
   let forms;
   try { forms = await load(); } catch (e) { fail('問題を読めませんでした'); return back(); }
-  const now = unfinished() || { form: nextForm(), picks: [] };
+  const now = unfinished() || { form: nextForm(), set: SET, picks: [] };
   const items = forms[now.form], stage = new Stage(), box = el('div.scene', null, stage.box);
   const ask = () => {
     const n = now.picks.length;
@@ -80,7 +82,7 @@ export async function startExam(root, back) {
   };
   const finish = () => {
     const m = mark(items, now.picks), list = results(), old = list.at(-1);
-    store.set('exams', [...list, { t: Date.now(), form: now.form, picks: now.picks, score: m.score, low: m.low, high: m.high, by: m.by }]);
+    store.set('exams', [...list, { t: Date.now(), form: now.form, set: SET, picks: now.picks, score: m.score, low: m.low, high: m.high, by: m.by }]);
     store.set('exam_now', null);
     report(root, back, items, now.picks, m, old);
   };

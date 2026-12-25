@@ -1,5 +1,6 @@
 //! ベットツリー。カードに依存しない「ひな形」を作り、盤面ごとの違いは game.rs が扱う。
 use crate::icm::Icm;
+use crate::persona::Lead;
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
@@ -104,6 +105,15 @@ pub struct St {
 }
 
 impl St {
+    /// まだ打たれていない時の立場。最後に攻めた人か、その人より先に動くか
+    pub fn lead(&self) -> Lead {
+        match self.prev_aggr {
+            Some(p) if p == self.to_act => Lead::Own,
+            Some(1) if !self.checked => Lead::Ahead,
+            _ => Lead::Open,
+        }
+    }
+
     /// 記録から読んだ値が、このストリートの状態としてありうるか
     pub fn fits(&self, street: usize) -> bool {
         self.street == street && self.to_act < 2 && [self.commit[0], self.commit[1], self.street_start].iter().all(|x| x.is_finite() && *x >= 0.0) && [self.prev_aggr, self.aggr].iter().flatten().all(|x| *x < 2)

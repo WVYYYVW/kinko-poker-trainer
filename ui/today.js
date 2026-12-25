@@ -33,12 +33,12 @@ export async function initToday(root) {
   const list = [
     open && card('lead', '途中の対戦', el('p', null, `「${open.title || 'リングゲーム'}」を、ハンド ${open.live.view.hand_no} の途中で閉じています。`), el('button.main', { onclick: () => go(open.rules.mode || 'play') }, '続きへ')),
     due.length > 0 && card(open ? '' : 'lead', '復習ドリル', el('p', null, `前に損をした場面が ${due.length} 問たまっています。1 回に出るのは ${Math.min(10, due.length)} 問で、${Math.max(1, Math.ceil(Math.min(10, due.length) / 2))} 分ほどです。`), el('button.main', { onclick: () => startDrill(root, v, again) }, '始める')),
-    fresh && card('', '前の対戦で一番大きかった損', el('p', null, `${STREET[fresh.r.street]}、`, high(fresh.r.cards).map((c) => pc(c)), `　「${GRADE[fresh.r.grade]}」で ${two(fresh.r.loss)}BB の損でした。`), el('button', { onclick: () => document.dispatchEvent(new CustomEvent('review', { detail: { match: fresh.match, seq: fresh.seq, records: true, mode: fresh.rules.mode } })) }, 'このハンドを見返す')),
+    fresh && card('', '前の対戦で一番大きかった損', el('p', null, `${STREET[fresh.r.street]}、`, high(fresh.r.cards).map((c) => pc(c)), `　「${GRADE[fresh.r.grade]}」で ${two(fresh.r.loss)}BB の損でした。`), el('button', { onclick: () => document.dispatchEvent(new CustomEvent('review', { detail: { match: fresh.match, seq: fresh.seq, at: fresh.i, records: true, mode: fresh.rules.mode } })) }, 'このハンドを見返す')),
     weak && card('', '直すと一番効く場面', el('p', null, `「${KINDS[weak.k]}」で、ほかの場面よりはっきり大きく損をしています。`), el('button', { onclick: () => drillFor(weak.k, v) }, 'この場面を練習')),
     lesson && card('', '次のレッスン', el('p', null, `「${lesson.title}」: ${lesson.goal}`), el('button', { onclick: () => document.dispatchEvent(new CustomEvent('lesson', { detail: lesson.id })) }, '読む')),
     exam ? card('', '実力テストの途中', el('p', null, `${exam.picks.length} 問まで解いてあります。`), el('button', { onclick: () => startExam(root, again) }, '続きから解く'))
       : (!last || Date.now() - last.t > 14 * 864e5) && rows.length >= 100 && card('', '実力テスト', el('p', null, last ? `前回 (${new Date(last.t).toLocaleDateString('ja-JP')}) は ${last.score.toFixed(0)} 点でした。2 週間たったので、受け直すと変化が見えます。` : '40 問を続けて解いて、今の力を点数にします。後で受け直すと、上達したかどうかが分かります。'), el('button', { onclick: () => startExam(root, again) }, '受ける')),
-    card('', '自由に打つ', el('p', null, '対戦は採点を見ながら、実践は決着まで伏せたままで打ちます。'), el('button', { onclick: () => go('play') }, '対戦'), el('button', { onclick: () => go('real') }, '実践')),
+    card('', '自由に打つ', el('p', null, '対戦は採点を見ながら、実践は決着まで伏せたままで打ちます。どちらも、相手の強さを選べます。'), el('button', { onclick: () => go('play') }, '対戦'), el('button', { onclick: () => go('real') }, '実践')),
   ].filter(Boolean);
   cards.replaceChildren(...list.slice(0, 5), ...(list.length > 5 ? [list.at(-1)] : []));
 }

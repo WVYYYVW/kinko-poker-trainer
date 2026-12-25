@@ -1,8 +1,9 @@
 /* 1 判断の分析。プレイ中の分析欄・対戦の分析・復習・ソルバーで共通に使う。
-   結論 → 選択肢の比較 → 理由 → 相手の応じ方 → レンジ → 計算の確かさ、の順に、上ほどやさしく並べる。
-   文は、計算側が数値で判定した結果からだけ作る。判定が無いことは書かない */
-import { el, pc, num, pct, two, high, GRADE, SEATS, STREET, actionLabel, bestOf, optionsOf, checkList, askClaude, cls, className, colors, combos, store } from './common.js';
+   採点と正解 → なぜ → 次は → 選択肢の比較、までを開いた時に見せ、数字の確認はすべて「もっと詳しく」に畳む。
+   正解・理由・次の一言は because.js だけが決める。ここでは別の答えを作らない */
+import { el, pc, num, pct, two, high, GRADE, SEATS, STREET, actionLabel, bestOf, optionsOf, checkList, askClaude, cls, className, colors, combos, kindName, store } from './common.js';
 import { withTerms } from './terms.js';
+import { answer, apart, brief, right } from './because.js';
 
 const p0 = (x) => pct(x, 0);
 const bb = (x) => `${x < 0 ? '−' : ''}${Math.abs(x).toFixed(2)}BB`;
@@ -18,70 +19,63 @@ export function fold(id, title, build) {
 }
 
 // ---- 結論
-/** 一番上に置く文。3 つまで。どの場合も、採点に使った数字と同じ値で書く */
-export function verdictText(r, f = num) {
-  const c = r.choices[r.chosen], b = bestOf(r), me = actionLabel(c.action, c.amount, f), top = actionLabel(b.action, b.amount, f);
-  if (r.grade === 'unsure') {
-    const gap = b.ev - c.ev, off = `${r.accuracy >= 1 ? r.accuracy.toFixed(0) : r.accuracy?.toFixed(1)}%`;
-    if (r.accuracy > 5) return ['この判断は採点していません。', `計算が時間内にまとまらず、誤差がポットの約 ${off} 残っています。下の数字は大まかな目安です。成績にも入れません。`];
-    if (gap >= r.facts.margin || c.freq >= 0.1) return ['この判断は採点していません。', `${r.usual?.length ? '額を変えて別々に解いた結果の差' : `均衡では ${me} も ${p0(c.freq)} 使うのに、${top} との EV の差`} が ${two(gap)}BB 残っています。この手についての計算がまとまりきっていないので、良し悪しを決めません。成績にも入れません。`];
-    return ['この判断は採点していません。', `${top}との差は ${two(gap)}BB ですが、計算の誤差 (約 ${r.facts.margin.toFixed(2)}BB) を超えないので、良し悪しを決められません。成績にも入れません。`];
-  }
-  if (r.loss < 0.005) {
-    // 額を自分で決めた時は、普段の額だけで解いた結果との比べ方で書く。割合は別の計算なので使わない
-    if (r.usual?.length) return same(b, c) || b.ev - c.ev < 0.005 ? [`${me}は、一番良い手と同じ EV です。`] : [`${me}は、一番良い ${top} と計算の誤差の範囲で同じです。`, `差は ${(b.ev - c.ev).toFixed(2)}BB で、損には数えません。`];
-    if (same(b, c)) return [`${me}が、一番良い手です。`];
-    if (c.freq >= 0.1) return [`${me}は、均衡でも ${p0(c.freq)} の割合で使う手です。`, `${top}と混ぜて使うので、どちらを選んでも損には数えません。`];
-    return [`${me}は、一番良い ${top} とほとんど同じ EV です。`];
-  }
-  const share = r.loss / Math.max(1, r.pot);
-  // トーナメントの賞金期待値は、全チップを賞金総額とみなして BB に直した値
-  const often = r.prize ? `賞金に直すと、賞金総額の約 ${pct(r.loss / r.prize, r.loss / r.prize < 0.001 ? 2 : 1)} にあたります。` : `同じ選択を 100 回続けると、平均で約 ${num(r.loss * 100, 0)}BB の差になります。`;
-  return [`一番良い手は ${top} でした。${me}を選んだ損は、平均で ${two(r.loss)}BB (ポットの ${share < 0.01 ? pct(share) : p0(share)}) です。`,
-    { best: '気にしなくてよい差です。', good: '気にしなくてよい、小さな差です。', inaccuracy: '小さな損ですが、よく出る場面なら積み重なります。', mistake: 'はっきりした損です。', blunder: '大きな損です。最優先で見直す価値があります。' }[r.grade] + (r.grade === 'good' || r.grade === 'best' ? '' : often)];
+/** 相手の答え方の帯。縦線は、降ろすだけで得になる境目 */
+const answers = (show, name) => el('div.answers', null, el('small', null, `${apart(name)}への${show.seat != null ? ` ${SEATS[show.seat]} の` : '相手の'}答え方`), mixBar(show.mix, show.need), show.need != null && el('small', null, `縦線 (${p0(show.need)}) を超えて降りれば、手の強さに関係なく得`));
+/** 行動する前のヒント。r = 一番良い手を採点と同じ形にまとめたもの。理由は、行動した後の分析と同じ文になる。
+    良し悪しを決められない場面 (r がない、または保留) では、計算の目安だけを出す */
+export function hintView(r, { checks, choices, f = num, many = 1, rough = false }) {
+  if (!r || r.grade === 'unsure') return adviceView(checks, choices, f, many, rough);
+  const say = brief(r, f), ok = right(r), top = bestOf(r).ev, rest = r.choices.filter((c) => !ok.some((q) => same(q, c))).map((c) => c.ev);
+  const show = say.show != null && r.facts.replies.find((y) => y.action === say.show), name = (a) => actionLabel(r.choices[a].action, r.choices[a].amount, f);
+  return el('div.study', null, el('div.verdictline.best', null, el('div', null, el('span.badge', null, 'おすすめ'), el('b.fix', null, answer(r, f))),
+    el('p', null, ok.length > 1 ? '価値はほぼ同じで、どれを選んでも損はありません。' : `次に良い手より、平均で ${bb(top - Math.max(...rest))} 良くなります。`)),
+  say.why.length > 0 && [el('h2', null, 'なぜ'), say.why.map((t) => el('p', null, withTerms(t)))], show && answers(show, name(say.show)));
 }
-
-/** 行動する前のヒントの一番上に置く、おすすめと理由 1 つ */
-export function adviceView(checks, choices, f = num) {
+/** 良し悪しを決めない場面での目安と、理由 1 つ */
+function adviceView(checks, choices, f, many, rough) {
   const top = checks.find((c) => c.id === 'clear_best');
   if (!top || top.action == null) return null;
   const name = (a) => actionLabel(choices[a].action, choices[a].amount, f), near = top.verdict === 'supported' ? [] : top.values.slice(2).filter((a) => a !== top.action);
   const own = checks.find((c) => c.action === top.action && c.verdict === 'supported' && c.id !== 'clear_best' && c.id !== 'blocker');
-  // 降りる・チェックが良い時は、ほかの手が成り立たないことが理由になる
-  const why = own || ['odds_trap', 'odds', 'value_none', 'value', 'fold_only', 'all_fold'].map((id) => checks.find((c) => c.id === id && c.action !== top.action && c.verdict === 'refuted')).find(Boolean);
-  return el('div.verdictline.best', null, el('span.badge', null, 'おすすめ'), el('div', null,
-    el('p', null, el('b', null, near.length ? `${[top.action, ...near].map(name).join(' か ')}。差は計算の誤差より小さく、どちらでも構いません。` : `${name(top.action)}。次に良い手より、EV が ${bb(top.values[0])} 高くなります。`)),
-    why ? el('p', null, withTerms(say(why, name)[1])) : el('p', null, 'これ 1 つで説明できる理由は、数字では見つかりませんでした。下の検証を合わせて見てください。')));
+  // 降りる・チェックが良い時は、ほかの手が成り立たないことが理由になる。一緒にすすめている手の悪い所は、理由にしない
+  const why = own || ['odds_trap', 'odds', 'value_none', 'value', 'fold_only', 'all_fold'].map((id) => checks.find((c) => c.id === id && c.action !== top.action && !near.includes(c.action) && c.verdict === 'refuted')).find(Boolean);
+  // rough = 先にコールした人を計算に入れていないので、おすすめとは言わない
+  return el('div.verdictline.' + (rough ? 'unsure' : 'best'), null, el('div', null, el('span.badge', null, rough ? '2 人なら' : 'おすすめ'), el('b.fix', null, (near.length ? [top.action, ...near] : [top.action]).slice(0, 2).map(name).join(' か '))),
+    el('p', null, near.length ? '価値はほぼ同じで、どちらを選んでも損はありません。' : `次に良い手より、平均で ${bb(top.values[0])} 良くなります。`), (why || !near.length) && el('p', null, why ? withTerms(say(why, name, many)[1]) : '1 つに絞れる理由は、数字では見つかりませんでした。'));
 }
 
 // ---- 選択肢の比較
+/** 差の大きさを、採点と同じ区切りの言葉にする */
+const gradeOf = (x) => (x < 0.02 ? 'good' : x < 0.06 ? 'inaccuracy' : x < 0.15 ? 'mistake' : 'blunder');
+/** 選択肢ごとの損。棒の目盛りはどの場面でも同じ (右端がポットの 20%) なので、別の判断とも長さで比べられる */
 function compare(r, f) {
-  const b = bestOf(r), list = optionsOf(r), own = list !== r.choices, all = list.map((c, i) => ({ ...c, me: own ? c.own : i === r.chosen }));
-  const far = Math.max(...all.map((c) => b.ev - c.ev), 0.01), col = colors(all.map((c) => c.action)), mixed = !own && r.loss < 0.005 && r.grade !== 'unsure';
-  return el('div.compare', null, el('div.head', null, el('span', null, '選択肢'), el('span', null, '一番良い手との差'), el('span', null, withTerms('均衡で使う割合'))),
-    all.map((c, i) => {
-      const gap = b.ev - c.ev, top = same(c, b);
-      return el('div' + (c.me ? '.me' : ''), null, el('span', null, el('i', { style: `background:${col[i]}` }), actionLabel(c.action, c.amount, f), c.me && el('em', null, own ? 'あなた (別計算)' : 'あなた')),
-        el('span.gap', null, top ? el('b.good', null, '最善') : [el('u', { style: `width:${Math.max(2, (gap / far) * 100)}%` }), el('b', null, gap < 0.005 ? '同じ' : `−${two(gap)}`)]),
-        el('span', null, c.freq == null ? '—' : p0(c.freq)));
-    }),
-    mixed && r.choices[r.chosen].freq >= 0.1 && b.ev - r.choices[r.chosen].ev >= 0.05 && el('p.dim', null, '均衡で 1 割以上使う行動どうしの EV は、本来同じです。表に残った差は計算の粗さとみて、損に数えていません。'),
-    own && el('p.dim', null, 'あなたが決めた額は、その額だけを使う形で別に計算しています。ほかの行は、アプリが普段使う額で解いた結果です。別の計算どうしなので、わずかな差は損に数えず、割合も比べません。'));
+  const b = bestOf(r), list = optionsOf(r), own = list !== r.choices, ok = right(r), pot = Math.max(1, r.pot);
+  const rough = list.some((c) => ok.includes(c) && b.ev - c.ev >= 0.05), all = list.map((c, i) => ({ c, me: own ? c.own : i === r.chosen, good: ok.includes(c) || (r.loss < 0.005 && r.grade !== 'unsure' && (own ? c.own : i === r.chosen)) }));
+  return el('div.compare', null, all.map(({ c, me, good }) => {
+    const gap = me && r.loss >= 0.005 ? r.loss : b.ev - c.ev, x = gap / pot, g = gradeOf(x);
+    return el('div' + (me ? '.me' : ''), null, el('span', null, actionLabel(c.action, c.amount, f), me && el('em', null, 'あなた')),
+      r.grade === 'unsure' ? [el('span', null, el('u', { style: `width:${Math.min(1, x / 0.2) * 100}%` })), el('b', null, gap < 0.005 ? '' : `−${two(gap)}BB`), el('span')]
+        : good ? [el('span'), el('b', null, ''), el('b.good', null, '正解')]
+        : [el('span.' + g, null, el('u', { style: `width:${Math.max(0.02, Math.min(1, x / 0.2)) * 100}%` })), el('b', null, `−${gap < 0.01 ? '0.01' : two(gap)}BB`), el('span.' + g, { title: `損は、行動する前のポットの ${pct(x)}` }, GRADE[g], el('small', null, x >= 9.995 ? '10倍〜' : x < 0.01 ? '1%未満' : p0(x)))]);
+  }), el('p.dim', null, r.grade !== 'unsure' && all.some((q) => !q.good) && '右端の % は、損がポットに占める割合です。採点はこの割合で決まります (2% 未満は良い、6% 未満は不正確、15% 未満はミス)。',
+    own ? `あなたが決めた額は、その額に合わせて別に計算しています。ほかの額との ${two(Math.max(0.02, r.facts?.margin ?? 0))}BB くらいまでの差は、計算の誤差です。` : rough && '均衡で混ぜて使う手は、どれも正解とします。計算に残った小さな差は、損に数えていません。'));
 }
 
 // ---- 理由
-const MARK = { supported: ['○', '成り立つ'], refuted: ['✕', '成り立たない'], unclear: ['△', '決められない'] };
-/** 検証 1 件を、題と 1〜2 文にする。判定 (v) ごとに言い切ってよい範囲が違う */
-function say(c, name) {
+const MARK = { supported: 'はい', refuted: 'いいえ', unclear: '微妙' };
+/** 残っている相手の人数。3 人以上のポットの記録だけが rivals を持つ */
+export const foesOf = (facts) => facts?.rivals?.length || 1;
+/** 検証 1 件を、題と 1〜2 文にする。判定 (v) ごとに言い切ってよい範囲が違う。many = 残っている相手の人数 */
+function say(c, name, many = 1) {
   const [x, y, z] = c.values, n = c.action == null ? '' : name(c.action), pick = (s, r, u) => ({ supported: s, refuted: r, unclear: u })[c.verdict];
   const pt = (d) => `${Math.abs(d * 100).toFixed(1)} ポイント`;
   switch (c.id) {
     case 'clear_best': return c.verdict === 'supported' ? ['ほかの手との差', `次に良い手より ${bb(x)} 高く、計算の誤差 (${bb(y)}) を超えています。`]
       : ['ほかの手との差', `${c.values.slice(2).map((a) => name(a)).join('・')} は、計算の誤差より小さい差で並んでいます。どれを選んでも、損得は変わりません。`];
-    case 'odds': return ['コールに必要な勝率', `必要なのは ${pct(y)}、このハンドの勝率は ${pct(x)}。${pick('足りています。', '足りません。', 'ほぼ同じで、勝率だけでは決められません。')}`];
+    case 'odds': return ['コールに必要な勝率', `必要なのは ${pct(y)}、${many > 1 ? `このハンドが、残っている ${many} 人全員に勝つ割合` : 'このハンドの勝率'}は ${pct(x)}。${pick('足りています。', '足りません。', 'ほぼ同じで、勝率だけでは決められません。')}`];
     case 'odds_trap': return ['勝率だけで決めてよいか', `勝率は足りていますが、コールの EV は ${bb(x)} で、降りるより損です。この先のベットや後ろの人の動きまで考えると、勝率どおりにはポットを取れません。`];
-    case 'value': return ['コールされても勝てるか', `${n} にコールしてくる手に対する勝率は ${pct(x)}。${pick('半分を超えるので、弱い手からチップを取るバリューになります。', '半分に届かないので、バリューにはなりません。', '半分に近く、どちらとも言えません。')}`];
-    case 'value_none': return ['コールされても勝てるか', `${n} には、均衡の相手はほとんどコールしません。弱い手からチップを取るバリューにはなりません。`];
+    case 'value': return ['コールされても勝てるか', `${many > 1 ? `だれか 1 人が ${n} にコールした時、その手に対する勝率は` : `${n} にコールしてくる手に対する勝率は`} ${pct(x)}。${pick('半分を超えるので、弱い手からチップを取るバリューになります。', '半分に届かないので、バリューにはなりません。', '半分に近く、どちらとも言えません。')}`];
+    case 'value_none': return ['コールされても勝てるか', `${n} には、均衡の${many > 1 ? '相手はだれも、' : '相手は'}ほとんどコールしません。弱い手からチップを取るバリューにはなりません。`];
     case 'fold_only': return ['降ろすだけで得か', `${n} に相手が降りる割合は ${pct(x)}、それだけで得になる境目は ${pct(y)}。${pick('超えています。', '届きません。コールされた後の強さも要ります。', '境目に近く、決められません。')}`];
     case 'all_fold': return ['全員が降りるだけで得か', `${n} に全員が降りる割合は ${pct(x)}、それだけで得になる境目は ${pct(y)}。${pick('超えています。', '届かないので、参加された後の強さも要ります。', '境目に近く、決められません。')}`];
     case 'bluff': return ['ブラフになっているか', `${n} で降りる手は、平均で ${pct(x)} の勝率を持っています。${pick('今は負けている手を降ろせています。', '勝っている手ばかり降ろしていて、ブラフとしては働いていません。', 'どちらとも言えません。')}`];
@@ -90,27 +84,28 @@ function say(c, name) {
     case 'blocker': return ['持っているカードの影響', `この手札だと相手が ${n} に降りる割合は ${pct(x)}、同じくらいの勝率のほかの手では ${pct(y)}。${pick(`${pt(x - y)}だけ降りやすくなっています。`, `${pt(x - y)}だけ降りにくくなっています。`, '違いは小さく、影響があるとは言えません。')}`];
     case 'blocker_range': return ['レンジ全体でのブロッカー', `相手を降りやすくする手札ほど攻めている、という関係の強さは ${x.toFixed(2)} (1 に近いほど強く、0 なら無関係)。${pick('関係が見られます。', '逆の関係です。', 'はっきりした関係はありません。')}`];
     case 'range_adv': return ['レンジ全体の有利', `レンジ全体の勝率は、あなた ${pct(x)}、相手 ${pct(y)}。${pick('あなたの側が有利です。', '相手の側が有利です。', 'ほぼ互角です。')}`];
+    case 'range_many': return ['レンジ全体の有利', `あなたのレンジ全体が、残っている全員に勝つ割合は ${pct(x)}。${many + 1} 人の力が互角なら 1 人 ${pct(y)} なので、${pick('あなたの側が有利です。', 'あなたの側が不利です。', 'ほぼ互角です。')}`];
     case 'nut_adv': return ['とても強い手の多さ', `勝率 80% を超える手の割合は、あなた ${pct(x)}、相手 ${pct(y)}。${pick('あなたのほうが多く持っています。', '相手のほうが多く持っています。', '差はわずかです。')}`];
     default: return [c.claim, c.detail];
   }
 }
-const reason = (c, name) => { const [t, s] = say(c, name), [m, w] = MARK[c.verdict]; return el('li.' + c.verdict, null, el('i', { title: w, 'aria-label': w }, m), el('b', null, t), el('p', null, withTerms(s))); };
+const reason = (c, name, many) => { const [t, s] = say(c, name, many), m = MARK[c.verdict]; return el('li.' + c.verdict, null, el('b', null, t), el('i', null, m), el('p', null, withTerms(s))); };
 
-/** 理由の検証。何についての話かで分け、一番良い手 → 選んだ手 → 全体の順に並べる */
-export function reasons(checks, choices, { best, chosen, beaten, f = num } = {}) {
+/** 数字で確かめたこと。選んだ手 → 一番良い手 → 全体の順。ほかの手は others が真の時だけ畳んで出す */
+export function reasons(checks, choices, { best, chosen, others = false, f = num, many = 1 } = {}) {
   if (!checks.length || !checks[0].id) return checkList(checks); // 前の版で記録した判断
-  const name = (a) => actionLabel(choices[a].action, choices[a].amount, f), rest = checks.filter((c) => c.id !== 'blocker_range');
+  const name = (a) => actionLabel(choices[a].action, choices[a].amount, f), rest = checks.filter((c) => !['blocker_range', 'clear_best'].includes(c.id));
   const about = (a) => rest.filter((c) => c.action === a);
-  const wide = rest.filter((c) => c.action == null), other = choices.map((_, a) => a).filter((a) => a !== best && a !== chosen);
-  const part = (title, list) => list.length > 0 && el('section', null, el('h3', null, title), el('ul.reasons', null, list.map((c) => reason(c, name))));
+  const wide = rest.filter((c) => c.action == null), other = choices.map((_, a) => a).filter((a) => a !== best && a !== chosen && about(a).length);
+  const part = (title, list) => list.length > 0 && el('section', null, el('h3', null, title), el('ul.reasons', null, list.map((c) => reason(c, name, many))));
   const deep = checks.find((c) => c.id === 'blocker_range');
   return el('div', null,
-    part(`${name(best)}${chosen === best ? ' (あなたの手)' : beaten ? ` (${beaten} の次に良い手)` : ' (一番良い手)'} について`, about(best)),
     chosen != null && chosen !== best && part(`${name(chosen)} (あなたの手) について`, about(chosen)),
-    other.map((a) => part(`${name(a)} について`, about(a))),
-    part('レンジ全体について', wide),
-    deep && fold('deep', 'ブロッカーの影響を、レンジ全体で確かめる', () => [el('ul.reasons', null, reason(deep, name)), el('p.dim', null, '1 つの手の例だけで「ブロッカーが理由」と決めないための確認です。勝率が近い手どうしで比べています。関係があっても、それが原因とは限りません。')]),
-    el('p.dim', null, '○ 成り立つ　✕ 成り立たない　△ 差が小さくて決められない。ここにあるのは数字で確かめられたことだけで、EV の差のすべてを説明するものではありません。'));
+    part(`${name(best)}${chosen === best ? ' (あなたの手)' : ''} について`, about(best)),
+    others && other.map((a) => part(`${name(a)} について`, about(a))),
+    part('手全体の強さについて', wide),
+    deep && fold('deep', 'ブロッカーの影響を、手全体で確かめる', () => [el('ul.reasons', null, reason(deep, name)), el('p.dim', null, '1 つの手の例だけで「ブロッカーが理由」と決めないための確認です。勝率が近い手どうしで比べています。関係があっても、それが原因とは限りません。')]),
+    el('p.dim', null, '「はい」は、その問いが数字で成り立つという意味です。手の良し悪しではありません。良い手にも「いいえ」は付きます。'));
 }
 
 // ---- 相手の応じ方
@@ -121,16 +116,20 @@ export function mixBar(mix, mark) {
   return el('div.mix', null, el('div.strip', null, mix.map(([a, , w], i) => w > 0.004 && el('i', { style: `flex:${w} 0 0;background:${col[i]}`, title: `${SHOW[a]} ${p0(w)}` })), mark > 0 && mark < 1 && el('u', { style: `left:${mark * 100}%`, title: '降りるだけで得になる境目' })),
     el('small', null, mix.filter((m) => m[2] > 0.004).map(([a, x, w], i, v) => `${SHOW[a]}${x > 0 && v.filter((q) => q[0] === a).length > 1 ? ` ${num(x)}` : ''} ${p0(w)}`).join('　')));
 }
-const partList = (v, n = 6) => v.slice().sort((a, b) => b[1] - a[1]).slice(0, n).map(([k, w]) => `${k} ${p0(w)}`).join('、');
+const partList = (v, n = 6) => v.slice().sort((a, b) => b[1] - a[1]).slice(0, n).map(([k, w]) => `${kindName(k)} ${p0(w)}`).join('、');
 
 export function replyView(facts, choices, { best, chosen, versus, f = num } = {}) {
   const name = (a) => actionLabel(choices[a].action, choices[a].amount, f);
-  const one = (x) => el('div.reply', null, el('b', null, x.seat != null && facts.replies.filter((y) => y.action === x.action).length > 1 ? `${name(x.action)} → ${SEATS[x.seat]}` : name(x.action)),
-    mixBar(x.mix, x.need), x.need != null && el('p', null, withTerms(`境目の線 (${p0(x.need)}) より多く降りるなら、手の強さに関係なく得です。${x.called == null ? '' : `受けられた時の勝率は ${p0(x.called)}。`}`)),
-    x.need == null && x.called != null && el('p', null, `参加された時の勝率は ${p0(x.called)}。`),
+  const many = foesOf(facts), of = (x) => facts.replies.filter((y) => y.action === x.action);
+  // 3 人以上のポットでは、1 人ずつではなく、全員が降りる割合を境目と比べる
+  const all = (x) => el('p', null, withTerms(`前の人が全員降りた時の割合です。全員が降りる割合は ${p0(of(x).reduce((p, y) => p * y.mix[0][2], 1))} で、${p0(x.need)} を超えれば、手の強さに関係なく得です。`));
+  const one = (x) => el('div.reply', null, el('b', null, x.seat != null && of(x).length > 1 ? `${name(x.action)} → ${SEATS[x.seat]}` : name(x.action)),
+    mixBar(x.mix, many > 1 ? null : x.need), many > 1 && x.called != null && el('p', null, `この人が受けた時の勝率は ${p0(x.called)}。`), many > 1 && x.need != null && all(x),
+    many < 2 && x.need != null && el('p', null, withTerms(`境目の線 (${p0(x.need)}) より多く降りるなら、手の強さに関係なく得です。${x.called == null ? '' : `受けられた時の勝率は ${p0(x.called)}。`}`)),
+    many < 2 && x.need == null && x.called != null && el('p', null, `参加された時の勝率は ${p0(x.called)}。`),
     x.callers.length > 0 && el('p', null, el('small', null, '受ける手'), partList(x.callers)), x.folders.length > 0 && el('p', null, el('small', null, '降りる手'), partList(x.folders)));
   const first = facts.replies.filter((x) => x.action === best || x.action === chosen).sort((a, b) => (b.action === best) - (a.action === best)), rest = facts.replies.filter((x) => !first.includes(x));
-  return el('div', null, facts.foe_parts.length > 0 && el('p', null, el('small', null, `${versus == null ? '相手' : SEATS[versus]} が持っていそうな手`), partList(facts.foe_parts)),
+  return el('div', null, facts.foe_parts.length > 0 && el('p', null, el('small', null, `${many > 1 ? '主な相手の ' : ''}${versus == null ? '相手' : SEATS[versus]}が持っていそうな手`), partList(facts.foe_parts)),
     first.map(one), rest.length > 0 && (first.length ? fold('others', 'ほかの選択肢への応じ方', () => rest.map(one)) : rest.map(one)),
     el('p.dim', null, '均衡どおりに打つ相手の場合です。あなたの手札にあるカードは、相手の手から除いて数えています。'));
 }
@@ -196,16 +195,16 @@ const heat = (low, mid, high) => el('div.heat', null, el('small', null, low), el
 export function kindTable(kinds, choices, who = ['あなた', '相手']) {
   const names = choices.map((c) => c.action);
   return el('div', null, el('div.kinds', null, el('div.head', null, ['手の種類', ...who, `${who[0]} の側の打ち方`].map((x) => el('span', null, x))),
-    kinds.map((g) => el('div' + (g.own ? '.me' : g.mine < 0.01 ? '.few' : ''), null, el('span', null, g.name), el('span', null, p0(g.mine)), el('span', null, p0(g.foe)), g.mine < 0.001 ? el('span.dim', null, '—') : mixBar(g.play.map((w, a) => [names[a], choices[a].amount, w]))))),
+    kinds.map((g) => el('div' + (g.own ? '.me' : g.mine < 0.01 ? '.few' : ''), null, el('span', null, kindName(g.name)), el('span', null, p0(g.mine)), el('span', null, p0(g.foe)), g.mine < 0.001 ? el('span.dim', null, '—') : mixBar(g.play.map((w, a) => [names[a], choices[a].amount, w]))))),
     el('p.dim', null, '割合は、それぞれのレンジ全体に占める分です。薄い行は 1% に満たない種類で、打ち方の数字は参考程度に見てください。'));
 }
 
 /** 勝率の分布。両者の手が、強い側と弱い側のどちらに寄っているか */
-export function bandChart(bands, who = ['あなた', '相手']) {
+export function bandChart(bands, who = ['あなた', '相手'], many = 1) {
   const top = Math.max(...bands.flatMap((b) => [b.mine, b.foe]), 0.01), at = [0, 1, 2, 3, 4].map((i) => bands.find((b) => b.name.startsWith(`${i * 20}〜`)) || { name: `${i * 20}〜${i * 20 + 20}%`, mine: 0, foe: 0 });
   return el('div', null, el('div.legend', null, el('span', null, el('i', { style: 'background:var(--series1)' }), who[0]), el('span', null, el('i', { style: 'background:var(--series2)' }), who[1])),
     el('div.bands', null, at.map((b) => el('div' + (b.own ? '.me' : ''), null, el('div.pair', null, [['mine', 1], ['foe', 2]].map(([k, s]) => el('i', { title: `${who[s - 1]} ${p0(b[k])}`, style: `height:${Math.max(1, (b[k] / top) * 100)}%;background:var(--series${s})` }, el('span', null, p0(b[k]))))), el('small', null, b.name)))),
-    el('p.dim', null, withTerms('横は勝率、高さはその勝率の手がレンジに占める割合です。右に寄っている側ほど、強い手を多く持っています。' + (bands.some((b) => b.own) ? '太字の区切りに、あなたの手が入っています。' : ''))));
+    el('p.dim', null, withTerms(`横は${many > 1 ? 'ほかの全員に勝つ割合' : '勝率'}、高さはその${many > 1 ? '区切り' : '勝率'}の手がレンジに占める割合です。右に寄っている側ほど、強い手を多く持っています。` + (bands.some((b) => b.own) ? '太字の区切りに、あなたの手が入っています。' : ''))));
 }
 
 // ---- 理由を先に自分で考える
@@ -220,6 +219,7 @@ const ASK = {
   limp_quiet: () => 'リンプすれば、たいてい 1BB のままフロップを見られる',
   blocker: (n) => `この手札を持っていると、相手は ${n} に降りやすくなる`,
   range_adv: () => 'レンジ全体の勝率では、あなたの側が有利',
+  range_many: () => 'レンジ全体で、1 人ぶんの取り分より多く勝てる',
   nut_adv: () => 'とても強い手 (勝率 80% 超) は、あなたの側のほうが多い',
 };
 const tried = new WeakMap();
@@ -250,83 +250,62 @@ function guessed(r) {
 }
 const picked = (t, i) => t.picked[i] === (t.list[i].verdict === 'supported');
 
-// ---- 覚えておくこと
-/** この場面を次に生かすための 1〜2 文。同じ種類の手の打ち方か、参加する範囲を、計算結果の数字だけで書く */
-function takeaway(r, f) {
-  const na = r.choices.length, name = (a) => actionLabel(r.choices[a].action, r.choices[a].amount, f);
-  if (r.grade === 'unsure' || r.accuracy > 5) return null;
-  if (r.street === 'preflop') {
-    let sum = 0, stay = 0;
-    const fold_ = r.choices.findIndex((c) => c.action === 'fold');
-    if (fold_ < 0) return null;
-    for (let c = 0; c < 169; c++) { const k = r.range[c] * combos(c); sum += k; stay += k * (1 - r.grid[fold_ * 169 + c]); }
-    if (!sum) return null;
-    const c = cls(...r.cards), now = 1 - r.grid[fold_ * 169 + c], what = { rfi: '参加する', vs_open: '降りずに続ける', vs_jam: 'オールインを受ける' }[r.situation] || '降りずに続ける';
-    return `${SEATS[r.pos]} のこの場面で${what}のは、${r.situation === 'rfi' ? '全部の手' : 'ここまで残っている手'}のうち約 ${p0(stay / sum)}。${className(c)} は${now > 0.9 ? 'その中に入ります' : now < 0.1 ? '入りません' : `境目にあり、${p0(now)} の割合で${what === '参加する' ? '参加します' : '続けます'}`}。`;
-  }
-  const g = r.facts?.kinds.find((x) => x.own);
-  if (!g || g.mine < 0.01) return null;
-  const v = g.play.map((w, a) => [w, a]).sort((a, b) => b[0] - a[0]), [w, a] = v[0], others = v.slice(1).filter((x) => x[0] >= 0.05);
-  const best = r.choices.reduce((b, c, i) => (c.ev > r.choices[b].ev ? i : b), 0), odd = r.choices[a].freq < 0.1 && a !== best;
-  return `この場面の「${g.name}」は、${w >= 0.75 ? `${name(a).replace(/\d$/, '$& ')}が基本です (${p0(w)})` : `${[v[0], ...others].map(([x, i]) => `${name(i)} ${p0(x)}`).join('、')} と使い分けます`}。${odd ? 'ただし、今の手はその例外です。' : ''}`;
-}
-
-/** 手 1 つの話を、同じ種類の手に広げて見る */
-function wider(r) {
-  const g = r.facts?.kinds.find((x) => x.own);
-  if (!g || g.mine < 0.01) return null;
-  const v = g.play.map((w, a) => [actionLabel(r.choices[a].action, r.choices[a].amount), w]).filter((x) => x[1] >= 0.05).sort((a, b) => b[1] - a[1]);
-  return el('p.wider', null, withTerms(`同じ種類の手 (${g.name}) 全体では、${v.map(([n, w]) => `${n} ${p0(w)}`).join('、')} の割合で打ちます。`));
-}
-
 const LESSON = { rfi: ['open', '参加するハンドを選ぶ'], vs_open: ['defend', 'オープンされた時の対応'], vs_jam: ['push', '短いスタックの戦い方'], facing: ['odds', 'コールに必要な勝率'], first: ['bluff', 'ベットの目的と損益分岐'] };
+/** 場面に合うレッスンを開くボタン */
+export const lessonButton = (situation) => LESSON[situation] && el('button', { onclick: () => document.dispatchEvent(new CustomEvent('lesson', { detail: LESSON[situation][0] })) }, `レッスン「${LESSON[situation][1]}」`);
 
-/** 1 判断の詳しい分析 */
+/** 1 判断の分析 */
 export function recordView(r, f = num) {
-  const x = r.facts, best = r.choices.reduce((b, c, i) => (c.ev > r.choices[b].ev ? i : b), 0), names = r.choices.map((c) => c.action), [line, more] = verdictText(r, f);
-  const lesson = ['inaccuracy', 'mistake', 'blunder'].includes(r.grade) && LESSON[r.situation], go = (type, detail) => document.dispatchEvent(new CustomEvent(type, { detail }));
-  const name = (a) => actionLabel(r.choices[a].action, r.choices[a].amount, f), memo = takeaway(r, f);
-  const askable = r.checks.some((c) => ASK[c.id] && c.verdict !== 'unclear');
-  const switcher = el('label.check.think', { title: '数字を見る前に、成り立つ理由を自分で選んでから答え合わせをします' }, el('input', { type: 'checkbox', checked: store.get('guess', false), onchange: (e) => { store.set('guess', e.target.checked); draw(); } }), '先に自分で考える');
-  const rest = el('div');
+  const x = r.facts, many = foesOf(x), names = r.choices.map((c) => c.action), say = brief(r, f), c169 = cls(...r.cards);
+  const best = r.choices.reduce((b, c, i) => (c.ev > r.choices[b].ev ? i : b), 0), wrong = ['inaccuracy', 'mistake', 'blunder'].includes(r.grade);
+  const name = (a) => actionLabel(r.choices[a].action, r.choices[a].amount, f), who = many > 1 ? ['あなた', SEATS[r.versus]] : undefined;
+  const askable = r.checks.some((c) => ASK[c.id] && c.verdict !== 'unclear') && r.grade !== 'unsure';
+  const switcher = askable && el('label.check.think', { title: '答えを読む前に、理由を自分で選んでから答え合わせをします' }, el('input', { type: 'checkbox', checked: store.get('guess', false), onchange: (e) => { store.set('guess', e.target.checked); draw(); } }), '先に自分で考える');
+  const why = el('div'), show = say.show != null && x?.replies.find((y) => y.action === say.show);
   const draw = () => {
     const q = askable && store.get('guess', false) && !tried.has(r) ? guess(r, name, draw) : null;
-    rest.replaceChildren(...[el('div.row.between', null, el('h2', null, 'なぜそうなるか'), askable && switcher), q, !q && guessed(r), ...(q ? [] : detail())].flat(3).filter(Boolean));
+    why.replaceChildren(...[(say.why.length > 0 || q) && el('div.row.between', null, el('h2', null, 'なぜ'), switcher), q, !q && guessed(r),
+      ...(q ? [] : [say.why.map((t) => el('p', null, withTerms(t))), show && answers(show, name(say.show)),
+        say.next.length > 0 && [el('h2', null, '次は'), el('p.memo', null, withTerms(say.next.join(''), true))]])].flat(3).filter(Boolean));
   };
-  const detail = () => [reasons(r.checks, r.choices, { best, chosen: r.chosen, beaten: r.choices.every((c) => !same(c, bestOf(r))) && actionLabel(bestOf(r).action, bestOf(r).amount, f), f }), !memo && wider(r),
-    x?.replies.length > 0 && [el('h2', null, '相手はどう応じるか'), replyView(x, r.choices, { best, chosen: r.chosen, versus: r.street === 'preflop' && r.situation === 'rfi' ? null : r.versus, f })],
-    el('h2', null, withTerms('レンジ全体で見る')), explorer({ names, amounts: r.choices.map((c) => c.amount), grid: r.grid, range: r.range, evs: x?.evs, eqs: x?.eqs, foe: x?.foe, selected: cls(...r.cards), f }),
-    x?.kinds.length > 0 && fold('kinds', '手の種類ごとの打ち方', () => kindTable(x.kinds, r.choices)),
-    x?.bands.length > 0 && fold('bands', '両者の強さの分布', () => bandChart(x.bands))];
   draw();
+  const deep = [
+    r.checks.length > 0 && fold('checks', '理由を数字で確かめる', () => reasons(r.checks, r.choices, { best, chosen: r.chosen, f, many })),
+    x?.replies.length > 0 && fold('replies', '相手はどう応じるか', () => replyView(x, r.choices, { best, chosen: r.chosen, versus: r.street === 'preflop' && r.situation === 'rfi' ? null : r.versus, f })),
+    fold('range', `ほかの手ではどう打つか (${SEATS[r.pos]} の全部の手)`, () => [explorer({ names, amounts: r.choices.map((c) => c.amount), grid: r.grid, range: r.range, evs: x?.evs, eqs: x?.eqs, foe: x?.foe, selected: c169, f }),
+      x?.kinds.length > 0 && [el('h3', null, '手の種類ごとの打ち方'), kindTable(x.kinds, r.choices, who)], x?.bands.length > 0 && [el('h3', null, withTerms('両者の強さの分布')), bandChart(x.bands, who, many)]]),
+    r.exploit && fold('foe', `この相手に合わせた打ち方 (${SEATS[r.versus]} の打ち方の型が分かります)`, () => foeView(r, f)),
+    fold('sure', 'EV の数字と、計算の確かさ', () => sureView(r, f, many)),
+    r.prompt && fold('claude', 'Claude に解説してもらう', () => [el('p.dim', null, '計算結果と、数字で確かめた理由をまとめて渡します。'), askClaude(r.prompt)])];
   return el('div.study', null,
-    el('div.where', null, el('b', null, SEATS[r.pos]), el('span', null, high(r.cards).map((c) => pc(c))), r.board.length > 0 && el('span', null, r.board.map((c) => pc(c))), el('span.dim', null, `${STREET[r.street]}　ポット ${f(r.pot)}${f === num ? 'BB' : ''}`)),
-    el('div.verdictline.' + r.grade, null, el('span.badge', null, GRADE[r.grade]), el('div', null, el('p', null, el('b', null, withTerms(line))), more && el('p', null, withTerms(more)))),
-    compare(r, f),
-    memo && el('p.memo', null, el('b', null, '覚えておくこと'), withTerms(memo)),
-    fold('numbers', 'EV を数字で見る', () => [el('table', null, el('tr', null, ['選択肢', 'EV (BB)', '割合'].map((t) => el('th', null, withTerms(t)))), optionsOf(r).map((c, i) => el('tr' + ((optionsOf(r) === r.choices ? i === r.chosen : c.own) ? '.chosen' : ''), null, el('td', null, actionLabel(c.action, c.amount, f) + (c.own ? ' (別計算)' : '')), el('td', null, two(c.ev)), el('td', null, c.freq == null ? '—' : p0(c.freq))))),
-      el('p.dim', null, withTerms(`EV は、ここで降りた場合を 0 とした、この先の平均の損得です。${f === num ? '' : `ブラインドが変わっても比べられるように、BB で表します (このハンドは 1BB = ${f(1).split(' ')[0]})。`}`)), x?.equity != null && el('p.dim', null, withTerms(`相手のレンジに対する勝率は ${pct(x.equity)}${x.kind ? `、今の手の種類は「${x.kind}」` : ''} です。`))]),
-    rest,
-    r.foe && foeView(r, f),
-    fold('sure', '計算の確かさと採点の決まり', () => [
-      el('p', null, withTerms(r.accuracy == null ? 'プリフロップは、参加者を最大 2 人とみなす簡略モデルの近似です。境目に近いハンドは、目安として見てください。'
-        : `この場面の計算誤差は、ポットの約 ${r.accuracy < 0.1 ? r.accuracy.toFixed(2) : r.accuracy.toFixed(1)}% (約 ${((r.accuracy * r.pot) / 100).toFixed(2)}BB) です。これに近い小さな差は、差として扱っていません。`)),
-      r.prize && el('p', null, withTerms(`このハンドは、チップの増減ではなく賞金の期待額 (ICM) で採点しています。場にある全チップ ${num(r.prize, 0)}BB を賞金総額とみなして BB に直しているので、1BB は賞金総額の約 ${pct(1 / r.prize, 2)} です。飛ぶと賞金の望みがなくなるぶん、チップを失う痛みのほうが、同じ量を得る喜びより大きく出ます。`)),
-      el('p', null, '採点は、損がポットに占める割合で決めます。2% 未満は「良い」、6% 未満は「不正確」、15% 未満は「ミス」、それ以上は「大きなミス」です。均衡で 1 割以上使う手は、損に数えません。差が計算の誤差を超えない時は「保留」とし、採点しません。')]),
-    el('h2', null, 'さらに調べる'),
-    el('div.row', null, r.spot && el('button', { onclick: () => go('solver', r) }, 'ソルバーで続きを調べる'), lesson && el('button', { onclick: () => go('lesson', lesson[0]) }, `レッスン「${lesson[1]}」`)),
-    r.spot && el('p.dim', null, 'ソルバーでは、同じ場面を計算し直して、この先のカードや別の手も自由にたどれます。'),
-    r.prompt && fold('claude', 'Claude に解説してもらう', () => [el('p.dim', null, '計算結果と、数字で確かめた理由をまとめて渡します。'), askClaude(r.prompt)]));
+    el('div.where', null, el('b', null, SEATS[r.pos]), el('span', null, high(r.cards).map((c) => pc(c))), r.board.length > 0 && el('span', null, r.board.map((c) => pc(c))), el('span.dim', null, `${STREET[r.street]}・行動する前のポット ${f(r.pot)}${f === num ? 'BB' : ''}${many > 1 ? `・相手 ${many} 人` : ''}`)),
+    el('div.verdictline.' + r.grade, null, el('div', null, el('span.badge', null, GRADE[r.grade]), el('b.fix', null, say.head)), say.cost && el('p', null, withTerms(say.cost))),
+    why, el('h2', null, '選択肢をくらべる'), compare(r, f),
+    el('h2', null, 'もっと詳しく'), deep,
+    (r.spot || (wrong && LESSON[r.situation])) && el('div.row', { style: 'margin-top:14px' }, wrong && lessonButton(r.situation), r.spot && el('button', { title: '同じ場面を計算し直して、この先のカードや別の手も自由にたどれます', onclick: () => document.dispatchEvent(new CustomEvent('solver', { detail: r })) }, 'ソルバーで続きを調べる')));
 }
 
-/** 相手の性格と、それに合わせた打ち方。ハンド終了後の記録にだけ入っている */
+/** EV の表と、計算の誤差・採点の決まり */
+function sureView(r, f, many) {
+  const x = r.facts, list = optionsOf(r), own = list !== r.choices;
+  return [el('table', null, el('tr', null, ['選択肢', 'EV (BB)', '均衡で、この手が使う割合'].map((t) => el('th', null, withTerms(t)))), list.map((c, i) => el('tr' + ((own ? c.own : i === r.chosen) ? '.chosen' : ''), null, el('td', null, actionLabel(c.action, c.amount, f)), el('td', null, two(c.ev)), el('td', null, c.freq == null ? '別に計算' : p0(c.freq))))),
+    el('p.dim', null, withTerms(`EV は、ここで降りた場合を 0 とした、この先の平均の損得です。${f === num ? '' : `ブラインドが変わっても比べられるように、BB で表します (このハンドは 1BB = ${f(1).split(' ')[0]})。`}`)), x?.equity != null && el('p.dim', null, withTerms(`${many > 1 ? `残っている ${many} 人全員に勝つ割合` : '相手のレンジに対する勝率'}は ${pct(x.equity)}${x.kind ? `、今の手の種類は「${kindName(x.kind)}」` : ''} です。`)),
+    own && el('p.dim', null, 'あなたが決めた額は、その額だけを使う形で別に計算しています。ほかの行は、アプリが普段使う額で解いた結果です。別の計算どうしなので、わずかな差は損に数えず、割合も比べません。'),
+    el('h3', null, '計算の確かさ'),
+    el('p', null, withTerms(r.accuracy == null ? 'プリフロップは、参加者を最大 2 人とみなす簡略モデルの近似です。境目に近いハンドは、目安として見てください。'
+      : `この場面の計算誤差は、ポットの約 ${r.accuracy < 0.1 ? r.accuracy.toFixed(2) : r.accuracy.toFixed(1)}% (約 ${((r.accuracy * r.pot) / 100).toFixed(2)}BB) です。これに近い小さな差は、差として扱っていません。${r.stored ? 'よくある場面なので、前もって解いておいた答えを使っています。' : ''}`)),
+    many > 1 && el('p', null, withTerms('3 人以上のポットでは、均衡は 1 つに決まりません。どの打ち方が良いかは、残りの全員がこの計算どおりに打つことが前提です。2 人の時のような「均衡どおりなら損をしない」という保証はなく、先のストリートも似た手をまとめて計算しているので、2 人の時より粗い採点です。')),
+    r.prize && el('p', null, withTerms(`このハンドは、チップの増減ではなく賞金の期待額 (ICM) で採点しています。場にある全チップ ${num(r.prize, 0)}BB を賞金総額とみなして BB に直しているので、1BB は賞金総額の約 ${pct(1 / r.prize, 2)} です。飛ぶと賞金の望みがなくなるぶん、チップを失う痛みのほうが、同じ量を得る喜びより大きく出ます。`)),
+    el('h3', null, '採点の決まり'),
+    el('p', null, '損がポットに占める割合で決めます。2% 未満は「良い」、6% 未満は「不正確」、15% 未満は「ミス」、それ以上は「大きなミス」です。均衡で 1 割以上使う手は、損に数えません。差が計算の誤差を超えない時は「保留」とし、採点しません。')];
+}
+
+/** 相手の性格と、それに合わせた打ち方。ハンドが終わった後の、合わせ方を計算できた記録にだけ入っている */
 function foeView(r, f) {
-  const x = r.exploit, b = x && r.choices[x.best];
-  return el('details.secret', null, el('summary', null, `この相手に合わせた打ち方 (${SEATS[r.versus]} の性格が分かります)`),
-    el('p', null, el('b', null, r.foe.kind), `　${r.foe.about}${r.foe.tilted ? '。このハンドでは荒れていました' : ''}`),
-    !x ? el('p.dim', null, r.street === 'preflop' ? '合わせた打ち方の計算は、フロップ以降だけに対応しています。' : '癖のない相手なので、均衡の打ち方がそのまま最善です。')
-      : [x.gain < 0.05 ? el('p', null, 'この場面では、均衡の最善手のままで十分です。')
-        : el('p', null, el('b', null, actionLabel(b.action, b.amount, f)), `に変えると、均衡の最善手より ${two(x.gain)}BB 得です。`),
-        el('p.dim', null, `相手に合わせた EV: ${r.choices.map((c, i) => `${actionLabel(c.action, c.amount, f)} ${two(x.ev[i])}`).join('、')}`),
-        el('p.dim', null, '相手がこの性格のまま打ち続ける前提の計算です。プレイ中に確信できる情報ではなく、読みが外れると損になります。')]);
+  const x = r.exploit, b = r.choices[x.best];
+  return [el('p', null, el('b', null, r.foe.kind), `　${r.foe.about}${r.foe.tilted ? '。このハンドでは荒れていました' : ''}`),
+    x.gain < 0.05 ? el('p', null, 'この場面では、均衡の最善手のままで十分です。')
+      : el('p', null, el('b', null, actionLabel(b.action, b.amount, f)), `に変えると、均衡の最善手より ${two(x.gain)}BB 得です。`),
+    el('p.dim', null, `相手に合わせた EV: ${r.choices.map((c, i) => `${actionLabel(c.action, c.amount, f)} ${two(x.ev[i])}`).join('、')}`),
+    el('p.dim', null, '相手がこの型のまま打ち続ける前提の計算です。プレイ中に確信できる情報ではなく、読みが外れると損になります。')];
 }

@@ -244,7 +244,7 @@ function show() {
 function whyView(w, choices, hs) {
   const h = hs.find((x) => w.cards.every((c) => x.cards.includes(c)));
   const best = h ? h.action_ev.indexOf(Math.max(...h.action_ev)) : 0;
-  return el('div.study', null, el('h2', null, w.cards.map((c) => pc(c)), ' はなぜこう打つのか'), reasons(w.checks, choices, { best }), w.facts.replies.length > 0 && [el('h2', null, '相手はどう応じるか'), replyView(w.facts, choices, { best })],
+  return el('div.study', null, el('h2', null, w.cards.map((c) => pc(c)), ' はなぜこう打つのか'), reasons(w.checks, choices, { best, others: true }), w.facts.replies.length > 0 && [el('h2', null, '相手はどう応じるか'), replyView(w.facts, choices, { best })],
     fold('claude', 'Claude に解説してもらう', () => askClaude(w.prompt)));
 }
 

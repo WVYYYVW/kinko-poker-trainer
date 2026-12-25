@@ -1,8 +1,9 @@
 //! 先読みつきの対戦。人が考えている間に、各選択肢を選んだ後の展開を裏で計算しておく。
 //! 乱数ごと複製して進めるので、先読みの結果と普通に進めた結果は同じになる。
 use crate::explain::Explain;
-use crate::play::{Past, Save, Session, View};
+use crate::play::{Past, Record, Save, Session, View};
 use crate::progress::Progress;
+use serde::Serialize;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
@@ -22,6 +23,14 @@ fn cents(x: f32) -> u32 {
 }
 
 type Outcome = Result<(Session, View), String>;
+
+/// 行動する前に見るヒント
+#[derive(Clone, Debug, Serialize)]
+pub struct Hint {
+    pub best: Option<Record>,
+    #[serde(flatten)]
+    pub explain: Explain,
+}
 
 struct State {
     session: Session,
@@ -194,9 +203,10 @@ impl Table {
         self.go(Next)
     }
 
-    pub fn explain(&self) -> Result<Explain, String> {
+    /// 今の判断の説明と、良し悪しを決められる場面なら、一番良い手を採点と同じ形にまとめたもの
+    pub fn explain(&self) -> Result<Hint, String> {
         let s = self.lock().session.clone();
-        s.explain(None)
+        Ok(Hint { best: s.hint()?, explain: s.explain(None)? })
     }
 }
 
@@ -290,7 +300,11 @@ mod tests {
     /// 同じハンドの中なら、計算をやり直さずに巻き戻して別の手を選べる
     #[test]
     fn rewinds_within_a_hand() {
-        let (t, mut v) = Table::new(session(4)).unwrap();
+        let tried: usize = (4..10).map(rewinds).sum();
+        assert!(tried > 80, "{tried}");
+    }
+    fn rewinds(seed: u64) -> usize {
+        let (t, mut v) = Table::new(session(seed)).unwrap();
         let mut tried = 0;
         for _ in 0..12 {
             let mut stops = vec![];
@@ -302,7 +316,9 @@ mod tests {
                 let at = Instant::now();
                 let w = t.rewind(n, None, 5).unwrap();
                 assert!(at.elapsed() < Duration::from_millis(150), "{:?}", at.elapsed());
-                assert_eq!((w.log.len(), w.board.len(), w.decision.as_ref().unwrap().actions.len(), w.records.len()), (n, b, k, i));
+                // 選択肢が 1 つしか無かった判断は、records ではなく loose に入る
+                assert_eq!((w.log.len(), w.board.len(), w.decision.as_ref().unwrap().actions.len(), w.records.len() + w.loose.len()), (n, b, k, i));
+                assert!(w.loose.iter().all(|x| x.why == "only"));
                 tried += 1;
             }
             if !stops.is_empty() {
@@ -314,6 +330,6 @@ mod tests {
             }
             v = t.next_hand().unwrap();
         }
-        assert!(tried > 12, "{tried}");
+        tried
     }
 }

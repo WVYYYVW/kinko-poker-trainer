@@ -1,12 +1,12 @@
 /* 成績と復習。数字はすべてこの PC の中で集計する。
    少ない回数の偏りを実力と呼ばないよう、平均には必ず「偶然でぶれる幅」を添え、幅で言えることだけを文にする */
-import { el, store, pct, pc, high, two, STREET, GRADE, SEATS, num, fail, toast, invoke } from './common.js';
+import { el, store, pct, pc, high, two, STREET, GRADE, SEATS, num, kindName, fail, toast, invoke } from './common.js';
 import { recordView, fold } from './study.js';
 import { mistakes, dump, load } from './record.js';
 import { band, gap, mean, share, spanStyle, spots, weakest, FEW } from './measure.js';
 import { dueCards, startDrill } from './drill.js';
 import { practice } from './play.js';
-import { startExam, openExam, results, unfinished } from './exam.js';
+import { startExam, openExam, results, unfinished, current } from './exam.js';
 import { withTerms } from './terms.js';
 
 const FORMAT = { ring: 'リング', sng: 'S&G', mtt: 'MTT' };
@@ -88,7 +88,7 @@ export function initStats(root) {
   rows.length > 0 && el('section.panel', null, el('h2', null, '場面別'), el('p.dim', null, '損の大きい順です。帯が偶然でぶれる幅で、帯が重なっている場面どうしは、どちらが苦手とも言えません。'), spotTable(by, KINDS, (k) => go(k)),
     fold('trend', '上達の推移', () => trend(rows)),
     fold('streets', 'ストリート別', () => spotTable(keep('s'), STREET)), fold('seats', '席別', () => spotTable(keep('o'), SEATS)),
-    fold('hands', '手の種類別 (フロップ以降)', () => { const v = keep('c'); return v.length ? spotTable(v, {}) : el('p.dim', null, 'この版で対戦した分から集計します。'); }),
+    fold('hands', '手の種類別 (フロップ以降)', () => { const v = keep('c').map((x) => ({ ...x, k: kindName(x.k) })); return v.length ? spotTable(v, {}) : el('p.dim', null, 'この版で対戦した分から集計します。'); }),
     (hints || redos) > 0 && el('p.dim', null, `${hints ? `ヒントを見た ${hints} 件` : ''}${hints && redos ? 'と、' : ''}${redos ? `巻き戻して打ち直した ${redos} 件` : ''}は除いています。`)),
   exams(root, again), backup(root)].filter(Boolean));
 
@@ -114,7 +114,7 @@ function reviewList(box, cards) {
   ...(v.length ? [el('div.review' + (now ? '.open' : ''), null, el('div', null, v.slice(0, Math.max(shown, now ? v.indexOf(now) + 1 : 0)).map((x) => el('button', { 'aria-pressed': String(x.key === opened), onclick: () => { opened = x.key === opened ? null : x.key; again(); } },
     el('b.' + x.r.grade, null, GRADE[x.r.grade]), el('span', null, high(x.r.cards).map((c) => pc(c))), el('span', null, `${STREET[x.r.street]}`), el('span.dim', null, day(x.time)), el('b', null, `損 ${two(x.r.loss)}BB`))),
     v.length > shown && el('button', { onclick: () => { shown += 24; again(); } }, `さらに表示 (残り ${v.length - shown} 件)`)),
-    now && el('div', null, el('div.row', { style: 'justify-content:space-between' }, el('button', { onclick: () => document.dispatchEvent(new CustomEvent('review', { detail: { match: now.match, seq: now.seq, records: true, mode: now.rules.mode } })) }, 'このハンドを卓で見る'), el('button', { onclick: () => { opened = null; again(); } }, '閉じる')), recordView(now.r)))]
+    now && el('div', null, el('div.row', { style: 'justify-content:space-between' }, el('button', { onclick: () => document.dispatchEvent(new CustomEvent('review', { detail: { match: now.match, seq: now.seq, at: now.i, records: true, mode: now.rules.mode } })) }, 'このハンドを卓で見る'), el('button', { onclick: () => { opened = null; again(); } }, '閉じる')), recordView(now.r)))]
     : [el('p.dim', null, '「不正確」以下の判断は、まだありません。')]));
 }
 
@@ -123,7 +123,7 @@ function exams(root, again) {
   const v = results(), now = unfinished(), day = (t) => new Date(t).toLocaleDateString('ja-JP');
   return el('section.panel', null, el('h2', null, '実力テスト'), el('p', null, '40 問を、採点を伏せたまま続けて解きます。毎回同じ難しさなので、前の自分と点を比べられます。15 分ほどで、途中でやめても続きから解けます。'),
     el('div.row', null, el('button', { onclick: () => startExam(root, again) }, now ? `続きから解く (${now.picks.length} / 40)` : v.length ? 'もう一度受ける' : '受ける')),
-    v.length > 0 && el('table', { style: 'max-width:640px;margin-top:12px' }, el('tr', null, ['日付', '点', 'ぶれる幅', ''].map((t) => el('th', null, t))), v.map((x, k) => el('tr', null, el('td', null, day(x.t)), el('td', null, el('b', null, x.score.toFixed(0))), el('td', null, `${x.low.toFixed(0)}〜${Math.min(100, x.high).toFixed(0)}`.replace(/-/g, '−')), el('td', null, el('button.link', { onclick: () => openExam(root, k, again) }, '答え合わせを見る')))).reverse()));
+    v.length > 0 && el('table', { style: 'max-width:640px;margin-top:12px' }, el('tr', null, ['日付', '点', 'ぶれる幅', ''].map((t) => el('th', null, t))), v.map((x, k) => el('tr', null, el('td', null, day(x.t)), el('td', null, el('b', null, x.score.toFixed(0))), el('td', null, `${x.low.toFixed(0)}〜${Math.min(100, x.high).toFixed(0)}`.replace(/-/g, '−')), el('td', null, current(x) ? el('button.link', { onclick: () => openExam(root, k, again) }, '答え合わせを見る') : el('span.dim', null, '問題を入れ替える前のテスト')))).reverse()));
 }
 
 // ---- バックアップ

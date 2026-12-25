@@ -4,12 +4,13 @@ use kinko_engine::{
     cards::Card,
     explain::{self, BoardRow, Context, Explain, Group, Runout},
     game::{estimate_bytes, Bent, Game, NodeInfo, Spot, Step},
+    levels,
     persona::{Persona, Traits, PERSONAS},
     play::{summarize, Past, Rules, Save, Session, View},
     preflop::{self, Preflop, PreflopConfig},
     progress::{self, Progress},
     quiz::{self, Quiz},
-    table::Table,
+    table::{Hint, Table},
     tree::TreeConfig,
 };
 use serde::{Deserialize, Serialize};
@@ -164,7 +165,7 @@ fn play_resume(app: State<App>, save: Save, past: Vec<Past>, seen: usize, redraw
 }
 
 #[tauri::command(async)]
-fn play_explain(app: State<App>) -> Res<Explain> {
+fn play_explain(app: State<App>) -> Res<Hint> {
     lock(&app.play).as_ref().ok_or("対戦が始まっていません")?.explain()
 }
 
@@ -368,6 +369,11 @@ fn personas() -> Vec<Persona> {
     PERSONAS.to_vec()
 }
 
+#[tauri::command]
+fn tiers() -> &'static [levels::Tier] {
+    levels::tiers()
+}
+
 /// 行き先は固定。局面データは URL に載せず、クリップボードで渡す
 #[tauri::command]
 fn open_claude(app: tauri::AppHandle) -> Res<()> {
@@ -380,7 +386,7 @@ fn main() {
         .manage(App::default())
         .invoke_handler(tauri::generate_handler![
             play_new, play_next, play_act, play_raise, play_progress, play_explain, play_rewind, play_save, play_resume, preflop_solve, solver_estimate, solver_start, solver_stop, solver_status, solver_query,
-            solver_explain, solver_runouts, solver_exploit, report_start, report_status, report_stop, save_backup, open_claude, personas, lesson_quiz
+            solver_explain, solver_runouts, solver_exploit, report_start, report_status, report_stop, save_backup, open_claude, personas, tiers, lesson_quiz
         ])
         .run(tauri::generate_context!())
         .expect("アプリを起動できませんでした");

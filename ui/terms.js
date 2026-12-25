@@ -5,14 +5,14 @@ const index = new Map();
 for (const t of TERMS) if (!t.only) for (const n of [t.n, ...t.a]) index.set(n, t);
 // 長い語を優先。英字の語は、別の単語の一部には反応させない
 const words = [...index.keys()].sort((a, b) => b.length - a.length).map((w) => (/^[A-Z]+$/.test(w) ? `(?<![A-Za-z0-9.])${w}(?![A-Za-z])` : w));
-const RE = new RegExp(words.join('|'), 'g');
+const RE = new RegExp(words.join('|'), 'g'), HAND = '(?<![A-Za-z0-9])[AKQJT2-9]{2}[so](?![A-Za-z])', BOTH = new RegExp(`${HAND}|${words.join('|')}`, 'g');
 
-/** 文中の用語を、押すと説明が出るボタンにする (同じ語は最初の 1 回だけ) */
-export function withTerms(text) {
+/** 文中の用語を、押すと説明が出るボタンにする (同じ語は最初の 1 回だけ)。hands = 「98s」のような手の書き方にも付ける */
+export function withTerms(text, hands) {
   const out = [], seen = new Set();
   let at = 0;
-  for (const m of String(text).matchAll(RE)) {
-    const t = index.get(m[0]);
+  for (const m of String(text).matchAll(hands ? BOTH : RE)) {
+    const t = index.get(m[0]) ?? index.get('ハンドの書き方');
     if (seen.has(t)) continue;
     seen.add(t);
     const open = (e) => { e.preventDefault(); e.stopPropagation(); tip(e.currentTarget, t); };

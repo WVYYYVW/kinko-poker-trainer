@@ -25,6 +25,7 @@ export function show(name) {
   // 成績や記録は、開くたびに最新にする
   if (shown[name] && !['today', 'play', 'real', 'stats', 'lessons', 'records'].includes(name)) return;
   shown[name] = true;
+  document.getElementById(host).scrollTop = 0;
   return pages[name](document.getElementById(host));
 }
 document.getElementById('nav').addEventListener('click', (e) => { const p = e.target.dataset.page; if (p === 'records') listFirst(); if (p) show(p); });

@@ -1,13 +1,14 @@
-/* 対戦 1 回ぶんの分析。記録した全ハンドから作る。
+/* 対戦 1 回ぶんの分析。記録した全ハンドから作る。評価 → 次に直すこと → 全ハンドの振り返り、の順に見せ、集計は畳む。
    数字から言えることだけを書き、少ない回数の偏りを癖と呼ばないよう、均衡どおりに打った時の偶然の幅と比べる。 */
 import { el, pc, num, pct, high, two, STREET, ACTION, GRADE, SEATS, cardText, className, cls, actionLabel, askClaude, bestOf as best } from './common.js';
 import { withTerms } from './terms.js';
-import { recordView } from './study.js';
+import { fold, lessonButton, recordView } from './study.js';
+import { answer, brief, kindOf, right } from './because.js';
 import { getMatch } from './record.js';
 import { decisions, whyLoose } from './replay.js';
-import { KINDS, spotTable } from './stats.js';
-import { share as portion, spots } from './measure.js';
-import { reveal } from './reads.js';
+import { KINDS, drillFor, spotTable } from './stats.js';
+import { FEW, share as portion, spots } from './measure.js';
+import { foeName, opponents, reveal } from './reads.js';
 
 const FORMAT = { ring: 'リングゲーム', sng: 'S&G', mtt: 'MTT' };
 const signed = (x) => `${x >= 0 ? '+' : '−'}${num(Math.abs(x))}`;
@@ -15,9 +16,9 @@ const attacks = (a) => ['bet', 'raise', 'allin'].includes(a);
 
 /** 傾向として調べること。of = 対象にする場面、hit = 数える行動 */
 const HABITS = [
-  { id: 'fold', name: 'ベットやレイズを受けて降りる', of: (r) => r.situation !== 'rfi' && r.choices.some((c) => c.action === 'fold'), hit: (a) => a === 'fold', more: '降りすぎ', less: '受けすぎ (降りなさすぎ)' },
-  { id: 'attack', name: '自分からベットやレイズをする', of: (r) => r.situation !== 'rfi' && r.choices.some((c) => attacks(c.action)), hit: attacks, more: '攻めすぎ', less: '消極的すぎ' },
-  { id: 'enter', name: 'プリフロップで最初に参加する', of: (r) => r.situation === 'rfi', hit: (a) => a !== 'fold', more: '参加しすぎ', less: '絞りすぎ' },
+  { id: 'fold', name: 'ベットやレイズを受けて降りる', of: (r) => r.situation !== 'rfi' && r.choices.some((c) => c.action === 'fold'), hit: (a) => a === 'fold', more: '多すぎます (降りすぎ)', less: '少なすぎます (受けすぎ)' },
+  { id: 'attack', name: '自分からベットやレイズをする', of: (r) => r.situation !== 'rfi' && r.choices.some((c) => attacks(c.action)), hit: attacks, more: '多すぎます (攻めすぎ)', less: '少なすぎます (消極的)' },
+  { id: 'enter', name: 'プリフロップで最初に参加する', of: (r) => r.situation === 'rfi', hit: (a) => a !== 'fold', more: '多すぎます (参加しすぎ)', less: '少なすぎます (絞りすぎ)' },
 ];
 const NEED = 8;
 
@@ -64,10 +65,6 @@ export function analyze({ match, hands }) {
   const loss = rows.reduce((s, x) => s + x.r.loss, 0);
   const ratio = rows.length ? rows.reduce((s, x) => s + share(x.r), 0) / rows.length : 0;
   const worst = rows.filter(({ r }) => ['inaccuracy', 'mistake', 'blunder'].includes(r.grade)).sort((a, b) => b.r.loss - a.r.loss).slice(0, 6);
-  const by = {};
-  for (const { r } of rows) (by[r.situation] ||= { n: 0, loss: 0 }, by[r.situation].n += 1, by[r.situation].loss += r.loss);
-  // 表と同じ物差し (ポット比の損) で、一番大きい場面を選ぶ
-  const top = spots(rows.map(({ r }) => ({ k: r.situation, x: share(r) })))[0], leak = top && top.part > 0 ? { k: top.k, n: top.n, part: top.part, loss: by[top.k].loss } : null;
   const ring = match.rules.format === 'ring', last = real.at(-1)?.view;
   let sum = 0;
   const line = real.map((h) => {
@@ -79,7 +76,7 @@ export function analyze({ match, hands }) {
   const mean = sum / (real.length || 1);
   const spread = real.length > 1 ? Math.sqrt(real.reduce((s, h) => s + (h.net - mean) ** 2, 0) / (real.length - 1)) * Math.sqrt(real.length) : 0;
   return {
-    match, ring, real, rows, worst, line, rank: rank(rows), loss, ratio, sum, spread, last, leak, hints: all.length - seen.length, vague: seen.length - rows.length, redo: hands.length - real.length,
+    match, ring, real, rows, worst, line, rank: rank(rows), loss, ratio, sum, spread, last, hints: all.length - seen.length, vague: seen.length - rows.length, redo: hands.length - real.length,
     idle: real.reduce((s, h) => s - Math.min(0, h.view.skipped_net || 0), 0), skipped: real.reduce((s, h) => s + (h.view.skipped || 0), 0), good: rows.filter(({ r }) => ['best', 'good'].includes(r.grade)).length,
     habits: HABITS.map((h) => habit(h, rows)),
   };
@@ -95,7 +92,7 @@ function outcome(a) {
   return `合計 ${signed(a.sum)}BB`;
 }
 function luck(a) {
-  if (!a.ring) return 'トーナメント 1 回の順位は、オールインの勝ち負けで大きく動きます。順位ではなく、下の判断の内容で振り返ってください。';
+  if (!a.ring) return 'トーナメント 1 回の順位は、オールインの勝ち負けで大きく動きます。順位ではなく、判断の内容で振り返ってください。';
   if (a.real.length < 30) return `まだ ${a.real.length} ハンドなので、勝ち負けはほとんど運です。判断の内容で振り返ってください。`;
   return `1 ハンドごとの損益のばらつきから見ると、同じ打ち方でも ${a.real.length} ハンドの合計は ±${a.spread.toFixed(0)}BB ほど動きます (3 回に 1 回は、それより大きく動きます)。`
     + (Math.abs(a.sum) <= 2 * a.spread ? '今回の合計は、運だけでも十分に起こる大きさです。' : '今回の合計は運だけでは出にくい大きさですが、1 回の対戦だけで実力とは決められません。');
@@ -117,13 +114,13 @@ export function prompt(a) {
   if (!a.worst.length) s.push('「不正確」以下の判断はなかった。');
   a.worst.forEach(({ r, hand }, k) => {
     s.push(`## ${k + 1}. ハンド ${hand} ${STREET[r.street]} (${KINDS[r.situation] || r.situation})`,
-      `- 自分: ${SEATS[r.pos]}、${r.cards.map(cardText).join('')} (${className(cls(...r.cards))})。相手: ${SEATS[r.versus] || '不明'}`, `- ボード: ${r.board.map(cardText).join(' ') || 'なし'}、ポット ${num(r.pot)}BB`,
+      `- 自分: ${SEATS[r.pos]}、${r.cards.map(cardText).join('')} (${className(cls(...r.cards))})。相手: ${r.facts?.rivals?.length > 1 ? `${r.facts.rivals.map((s) => SEATS[s]).join('・')} (主な相手は ${SEATS[r.versus]})` : SEATS[r.versus] || '不明'}`, `- ボード: ${r.board.map(cardText).join(' ') || 'なし'}、ポット ${num(r.pot)}BB`,
       ...r.choices.map((c, i) => `- ${actionLabel(c.action, c.amount)}: EV ${two(c.ev)}BB、均衡での頻度 ${pct(c.freq, 0)}${i === r.chosen ? ' ← 選んだ行動' : ''}`),
       ...(r.usual?.length ? [`- 比較: 普段の額だけで解いた時は ${r.usual.map((c) => `${actionLabel(c.action, c.amount)} EV ${two(c.ev)}BB (${pct(c.freq, 0)})`).join('、')}`] : []),
       `- EV ロス ${two(r.loss)}BB、採点「${GRADE[r.grade]}」、${r.accuracy == null ? 'プリフロップは簡略モデルの近似' : `計算誤差はポットの約 ${r.accuracy.toFixed(1)}%`}`,
       ...r.checks.map((c) => `- 理由の検証 [${{ supported: '支持', refuted: '否定', unclear: '判断不能' }[c.verdict]}] ${c.claim}: ${c.detail}`));
   });
-  s.push('', '# 前提と限界', '- EV と頻度は、両者が均衡戦略どおりに打つ前提の計算値。実際の相手は癖のある打ち方をしているので、均衡から外れた行動が得だった可能性は残る。', '- プリフロップは簡略モデル。3 人以上が残ったポットでの判断は採点の対象外なので、上の数字に入っていない。フロップ以降は選べるベットサイズを絞っている。');
+  s.push('', '# 前提と限界', '- EV と頻度は、両者が均衡戦略どおりに打つ前提の計算値。実際の相手は癖のある打ち方をしているので、均衡から外れた行動が得だった可能性は残る。', '- プリフロップは簡略モデル。3 人以上が残ったポットの採点は、残り全員が計算どおりに打つ前提で、2 人の時より粗い。フロップ以降は選べるベットサイズを絞っている。');
   return s.join('\n');
 }
 
@@ -160,30 +157,52 @@ function flow(a, open) {
       d.map((p) => el('tr', null, el('td', null, el('button.link', { onclick: () => open(p.seq) }, p.hand)), el('td', null, p.cards && high(p.cards).map((c) => pc(c))), el('td', null, signed(p.net)), el('td', null, num(p.value)), el('td', null, p.lost.toFixed(2)), el('td', null, p.grade ? el('span.' + p.grade, null, GRADE[p.grade]) : '—')))))));
 }
 
-/** 総合評価。勝ち負けではなく、EV ロスだけで決める */
+/** 総合評価。勝ち負けではなく、判断で失った分だけで決める */
 function verdict(a) {
-  const k = a.rank;
-  if (!k) return el('div.panel.verdict', null, el('p.dim', null, a.hints ? 'ヒントを見ていない判断がないので、評価は付きません。' : '採点した判断がないので、評価は付きません。'));
-  const at = RANKS.indexOf(RANKS.find((r) => r.id === k.id));
-  return el('div.panel.verdict', null,
-    el('div.letter.' + k.id, { 'aria-label': `総合評価 ${k.id}` }, k.id),
-    el('div', null, el('h2', null, `総合評価 ${k.id}${k.few ? ' (参考)' : ''}`), el('p', null, `${k.about}です。`),
-      el('p', null, withTerms(`1 回の判断で失った EV は、平均するとポットの ${pct(k.mean, 2)} でした。`)),
-      el('p.dim', null, k.few ? `採点した判断が ${a.rows.length} 回だけなので、参考の評価です。${ENOUGH} 回を超えると安定してきます。` : '', k.low === k.high ? `判断 ${a.rows.length} 回のばらつきを見込んでも、評価は変わりにくい結果です。` : `判断 ${a.rows.length} 回のばらつきを見込むと、${Math.abs(RANKS.findIndex((r) => r.id === k.low) - RANKS.findIndex((r) => r.id === k.high)) === 1 ? `${k.low} と ${k.high} のどちらも` : `${k.low} から ${k.high} までのどれも`}ありえます。`)),
-    el('div.steps', null, RANKS.map((r, i) => el('div' + (i === at ? '.on' : ''), null, el('b', null, r.id), el('small', null, i === 0 ? `${pct(r.max, 1)} 未満` : i === 3 ? `${pct(RANKS[2].max, 1)} 以上` : `${pct(RANKS[i - 1].max, 1)}〜${pct(r.max, 1)}`))),
-      el('small.dim', null, '平均の EV ロス (ポット比)')));
+  const k = a.rank, facts = el('p.dim', null, [kind(a.match), `${a.real.length} ハンド`, `採点した判断 ${a.rows.length} 回`, outcome(a)].join('・'));
+  if (!k) return el('div.panel.verdict', null, el('div', null, el('p', null, a.hints ? 'ヒントを見ていない判断がないので、評価は付きません。' : '採点した判断がないので、評価は付きません。'), facts));
+  return el('div.panel.verdict', null, el('div.letter.' + k.id, { 'aria-label': `総合評価 ${k.id}` }, k.id),
+    el('div', null, el('h2', null, `${k.about}です`), el('p', null, withTerms(`1 回の判断で失った分は、平均でポットの ${pct(k.mean)} でした。`), k.few && el('span.dim', null, ` 判断が ${ENOUGH} 回に届くまでは、参考の評価です (今 ${a.rows.length} 回)。`)), facts),
+    el('div.steps', null, RANKS.map((r) => el('div' + (r.id === k.id ? '.on' : ''), null, el('b', null, r.id), el('small', null, r.id === 'S' ? `${pct(r.max, 1)} 未満` : r.id === 'C' ? `${pct(RANKS[2].max, 1)} 以上` : `${pct(r.max, 1)} 未満`)))));
+}
+/** 評価の決め方と、どれくらい動きうるか */
+function rankNote(a) {
+  const k = a.rank, at = (id) => RANKS.findIndex((r) => r.id === id);
+  return [el('p', null, withTerms('EV ロス (判断で失った分) をポットに対する割合に直し、1 回の判断あたりの平均で決めます。1 回の大きな損だけで決まらないように、ポット 1 つ分 (100%) を上限に数えます。勝ち負けは入れません。')),
+    k && el('p', null, k.low === k.high ? `判断 ${a.rows.length} 回のばらつきを見込んでも、評価は変わりにくい結果です。` : `判断 ${a.rows.length} 回のばらつきを見込むと、${Math.abs(at(k.low) - at(k.high)) === 1 ? `${k.low} と ${k.high} のどちらも` : `${k.low} から ${k.high} までのどれも`}ありえます。`),
+    a.rows.some(({ r }) => r.prize) && el('p', null, withTerms('賞金が関わる場面の EV ロスは、賞金の期待額 (ICM) を BB に直した値です。チップだけで数えた損より大きく出ることがあります。')),
+    el('p', null, [a.skipped > 0 && `自動で省略した明らかなフォールド ${a.skipped} 回は、判断の集計に入っていません。`, a.hints > 0 && `ヒントを見た判断 ${a.hints} 件は除いています。`, a.vague > 0 && `「保留」の判断 ${a.vague} 件 (計算の誤差より小さい差で、良し悪しを決められないもの) も除いています。`, a.redo > 0 && `巻き戻しで中断・打ち直したハンド ${a.redo} 件は除いています。`].filter(Boolean).join(''))];
 }
 
-/** この対戦から言えること。数字で裏付けられたものだけを、多くて 3 つ */
-/** 数字で終わる言葉のあとだけ、1 字分空ける */
-const apart = (t) => t.replace(/\d$/, '$& ');
-function points(a, look) {
-  const out = [], top = a.worst[0], odd = a.habits.filter((h) => ['more', 'less'].includes(h.verdict));
-  if (top) out.push([`一番大きな損は、ハンド ${top.hand} の${STREET[top.r.street]}です。`, `${apart(actionLabel(top.r.choices[top.r.chosen].action, top.r.choices[top.r.chosen].amount))}ではなく、${apart(actionLabel(best(top.r).action, best(top.r).amount))}なら、平均で ${two(top.r.loss)}BB 得でした。`, el('button', { onclick: () => look(top.seq) }, 'このハンドを見る')]);
-  if (a.leak && a.leak.loss >= 0.05 && a.leak.n >= 5 && a.leak.part >= 0.4) out.push([`損の ${pct(a.leak.part, 0)} が「${KINDS[a.leak.k] || a.leak.k}」の場面に集まっています。`, `${a.leak.n} 回の判断で、合わせて ${two(a.leak.loss)}BB の損でした。ほかの対戦でも同じかは、「成績と復習」で確かめられます。`]);
-  for (const h of odd) out.push([`「${h.name}」の回数は、${says(h)}です。`, `${h.n} 回の場面で ${h.did} 回。均衡どおりなら ${h.want.toFixed(1)} 回ほどで、偶然の幅を超えています。`]);
-  if (!out.length) out.push(['大きく直すところは見つかりませんでした。', a.rows.length < 15 ? '判断の回数が少ないので、続けて打つと傾向が見えてきます。' : 'この調子で、判断の回数を増やしていきましょう。']);
-  return el('div.panel', { style: 'margin-top:16px' }, el('h2', { style: 'margin-top:0' }, 'この対戦から言えること'), el('ol.points', null, out.slice(0, 3).map(([t, d, b]) => el('li', null, el('b', null, withTerms(t)), el('p', null, withTerms(d)), b))));
+const WRONG = ['inaccuracy', 'mistake', 'blunder'];
+/** 似た間違いをまとめる。同じ場面で、同じ種類の正解に対して、同じ種類の手を選んだ判断を 1 組とする。失った分の大きい順 */
+export function slips(rows) {
+  const by = new Map();
+  for (const x of rows) {
+    if (!WRONG.includes(x.r.grade)) continue;
+    const c = x.r.choices[x.r.chosen], good = kindOf(right(x.r)[0].action), mine = kindOf(c.action), k = [x.r.situation, good, mine].join();
+    (by.get(k) || by.set(k, { situation: x.r.situation, good, mine, list: [] }).get(k)).list.push(x);
+  }
+  return [...by.values()].map((g) => ({ ...g, list: g.list.sort((p, q) => q.r.loss - p.r.loss), loss: g.list.reduce((s, x) => s + x.r.loss, 0) })).sort((p, q) => q.loss - p.loss);
+}
+/** 次に直すこと。間違いの多い形 → 根拠 → なぜ → 次は、を 1 枚にまとめ、多くて 3 枚 */
+function fixes(a, look) {
+  const all = slips(a.rows), odd = a.habits.filter((h) => ['more', 'less'].includes(h.verdict));
+  const word = (k, s) => ({ fold: 'フォールド', check: 'チェック', call: 'コール', limp: 'リンプ', hit: s === 'first' ? 'ベット' : 'レイズ' })[k];
+  const card = (g) => {
+    const x = g.list[0], b = brief(x.r), hands = [...new Set(g.list.map((y) => y.hand))];
+    return el('li', null, el('small.dim', null, KINDS[g.situation] || g.situation),
+      el('h3', null, g.good === g.mine ? `${word(g.mine, g.situation)}の額が合っていない` : `${word(g.good, g.situation)}が正解の時に、${word(g.mine, g.situation)}を選んだ`, el('span.dim', null, ` ${g.list.length} 回`)),
+      el('p', null, `ハンド ${hands.slice(0, 6).join('、')}${hands.length > 6 ? ' など' : ''}。${g.list.length > 1 ? '合わせて、' : ''}平均で `, el('b', null, `${two(g.loss)}BB`), ' を失いました。', g.list.length === 1 && el('span.dim', null, '1 回だけなので、癖かどうかはまだ分かりません。')),
+      el('div.why', null, el('p', null, el('b', null, `ハンド ${x.hand} の場合 `), high(x.r.cards).map((c) => pc(c)), x.r.board.length > 0 && el('span.b', null, x.r.board.map((c) => pc(c))), ` ${b.head}`), b.why.map((t) => el('p', null, withTerms(t))), b.next.length > 0 && el('p', null, el('b', null, '次は　'), withTerms(b.next.join('')))),
+      el('div.row', null, el('button', { onclick: () => look(x.seq, x.i) }, `ハンド ${x.hand} を卓で見る`), lessonButton(g.situation), el('button', { onclick: () => drillFor(g.situation, [{ r: x.r, time: 0, rules: a.match.rules }]) }, '似た場面を練習する')));
+  };
+  const cards = all.slice(0, 3).map(card);
+  for (const h of odd.slice(0, 3 - cards.length)) cards.push(el('li', null, el('small.dim', null, '打ち方の傾向'), el('h3', null, `「${h.name}」回数が、${says(h)}`), el('p', null, withTerms(`${h.n} 回の場面で ${h.did} 回。均衡どおりなら ${h.want.toFixed(1)} 回ほどで、偶然の幅を超えています。`))));
+  return el('div.panel', { style: 'margin-top:16px' }, el('h2', { style: 'margin-top:0' }, '次に直すこと'),
+    cards.length ? el('ol.fixes', null, cards) : el('p', null, `大きく直すところは見つかりませんでした。${a.rows.length < 15 ? '判断の回数が少ないので、続けて打つと傾向が見えてきます。' : 'この調子で、判断の回数を増やしていきましょう。'}`),
+    odd.slice(Math.max(0, 3 - all.length)).map((h) => el('p', null, el('b', null, '打ち方の傾向　'), `「${h.name}」回数が、${says(h)}。${h.n} 回の場面で ${h.did} 回 (均衡どおりなら ${h.want.toFixed(1)} 回ほど) で、偶然の幅を超えています。`)),
+    all.length > 3 && el('p.dim', null, `ほかに ${all.length - 3} 種類の間違いがあります。下の「全ハンドの振り返り」で「損の大きい順」に並べると見られます。`));
 }
 
 /** 全ハンドの振り返り。行を押すと、そのハンドの判断が開く */
@@ -198,13 +217,13 @@ function review(a, look) {
     const v = h.view, on = opened === h.seq, me = v.seats.find((s) => s.hero), l = lost(h);
     const head = el('button', { 'aria-expanded': String(on), onclick: () => { opened = on ? null : h.seq; detail = null; draw(); } },
       el('span.dim', null, h.hand), el('span', null, me.name), el('span', null, high(me.cards).map((c) => pc(c))), el('span.b', null, v.board.map((c) => pc(c))),
-      el('span.acts', { style: 'min-height:0' }, v.records.length ? v.records.map((r, i) => el('i.' + (hinted(h, i) ? 'unsure' : r.grade), { title: hinted(h, i) ? `${STREET[r.street]}: ヒントを見たので採点外 (見ていなければ「${GRADE[r.grade]}」)` : `${STREET[r.street]}: ${GRADE[r.grade]}` }, ACTION[r.choices[r.chosen].action], hinted(h, i) && ' (ヒント)')) : el('small.dim', null, '判断なし')),
+      el('span.acts', { style: 'min-height:0' }, v.records.length ? v.records.map((r, i) => el('i.' + (hinted(h, i) ? 'unsure' : r.grade), { title: hinted(h, i) ? `${STREET[r.street]}: ヒントを見たので採点外 (見ていなければ「${GRADE[r.grade]}」)` : `${STREET[r.street]}: ${GRADE[r.grade]}` }, ACTION[r.choices[r.chosen].action], hinted(h, i) && ' (ヒント)')) : el('small.dim', null, v.loose?.length ? '採点なし' : '判断なし')),
       el('span' + (l >= 0.05 ? '' : '.dim'), null, v.records.length ? (l >= 0.005 ? two(l) : '0') : '—'), el('b.' + (h.net >= 0 ? 'plus' : 'minus'), null, signed(h.net)));
     if (!on) return head;
     return el('div.opened', null, head, el('div.inside', null,
-      v.records.length ? el('table', null, el('tr', null, ['場面', 'ポット', 'あなた', '一番良い手', 'EV ロス', '採点', ''].map((t) => el('th', null, t))),
+      v.records.length || v.loose?.length ? el('table', null, el('tr', null, ['場面', 'ポット', 'あなた', '正解', '損 (BB)', '採点', ''].map((t) => el('th', null, t))),
         decisions(v).map(({ r, i, x }) => (x ? el('tr.off', { title: whyLoose(x) }, el('td', null, STREET[x.street]), el('td', null, num(x.pot)), el('td', null, actionLabel(x.action, x.amount)), el('td', null, '—'), el('td', null, '—'), el('td', null, el('span.dim', null, '採点なし')), el('td')) : el('tr', null, el('td', null, `${STREET[r.street]}${hinted(h, i) ? ' (ヒントあり・採点外)' : ''}`), el('td', null, num(r.pot)), el('td', null, actionLabel(r.choices[r.chosen].action, r.choices[r.chosen].amount)),
-          el('td', null, r.grade === 'unsure' ? '—' : r.loss < 0.005 ? '同じ' : actionLabel(best(r).action, best(r).amount)), el('td', null, r.grade === 'unsure' ? '—' : r.loss < 0.005 ? '0' : two(r.loss)), el('td', null, el('span.grade.' + r.grade, { style: 'font-size:inherit' }, GRADE[r.grade])),
+          el('td', null, r.grade === 'unsure' ? '—' : r.loss >= 0.005 ? answer(r) : '同じ'), el('td', null, r.grade === 'unsure' ? '—' : r.loss < 0.005 ? '0' : two(r.loss)), el('td', null, el('span.grade.' + r.grade, { style: 'font-size:inherit' }, GRADE[r.grade])),
           el('td', null, el('button.link', { 'aria-expanded': String(detail === i), onclick: () => { detail = detail === i ? null : i; draw(); } }, detail === i ? '閉じる' : '理由を見る'))))))
         : el('p.dim', null, '選択肢のある場面がないまま終わりました。'),
       el('div.row', null, el('button', { onclick: () => look(h.seq) }, 'このハンドを卓で見返す')),
@@ -213,50 +232,34 @@ function review(a, look) {
   const draw = () => {
     const list = pick === 'all' ? a.real : a.real.filter((h) => lost(h) >= 0.05);
     if (pick === 'big') list.sort((p, q) => lost(q) - lost(p));
-    box.replaceChildren(el('div.row', null, Object.entries(kinds).map(([k, t]) => el('button', { 'aria-pressed': String(k === pick), onclick: () => { pick = k; opened = detail = null; draw(); } }, t))),
-      el('div.lines', null, el('div.head', null, ['', '席', '手札', 'ボード', '自分の行動 (色は採点)', 'EV ロス', '損益 (BB)'].map((t) => el('span', null, t))), list.slice(0, whole ? undefined : FIRST).map(row), !whole && list.length > FIRST && el('button', { onclick: () => { whole = true; draw(); } }, `残りの ${list.length - FIRST} ハンドも並べる`), !list.length && el('p.dim', null, '当てはまるハンドはありません。')));
+    const net = a.real.reduce((s, h) => s + h.net, 0);
+    box.replaceChildren(el('div.row.between', null, el('div.row', null, Object.entries(kinds).map(([k, t]) => el('button', { 'aria-pressed': String(k === pick), onclick: () => { pick = k; opened = detail = null; draw(); } }, t))), el('div.colors', null, ['best', 'good', ...WRONG, 'unsure'].map((g) => el('i.' + g, null, GRADE[g])))),
+      el('div.lines', null, el('div.head', null, ['', '席', '手札', 'ボード', '自分の行動 (色は採点)', '判断で失った分', '勝ち負け (BB)'].map((t) => el('span', null, t))), list.slice(0, whole ? undefined : FIRST).map(row), !whole && list.length > FIRST && el('button', { onclick: () => { whole = true; draw(); } }, `残りの ${list.length - FIRST} ハンドも並べる`), !list.length && el('p.dim', null, '当てはまるハンドはありません。'),
+        pick === 'all' && a.ring && el('p.total', null, a.idle > 0.005 ? `並んでいるハンドの合計 ${signed(net)}BB と、自動で省略した明らかなフォールド ${a.skipped} 回で払ったブラインドなど −${num(a.idle)}BB を合わせて、` : '', el('b', null, `合計 ${signed(a.sum)}BB`))));
   };
   draw();
   return box;
 }
 
-/** 対戦の分析を組み立てる。look(seq) = そのハンドを卓で見る、buttons = 上に並べるボタン */
+/** 対戦の分析を組み立てる。look(seq, i) = そのハンドを (i 番目の判断から) 卓で見る、buttons = 上に並べるボタン */
 export async function matchReport(id, { look, buttons = [] }) {
-  const a = analyze(await getMatch(id));
+  const a = analyze(await getMatch(id)), title = `${a.match.rules.mode === 'real' ? '実践' : '対戦'}の分析`;
   const root = el('div.report');
-  if (!a.real.length) { root.append(el('h1', null, '対戦の分析'), el('div.row', null, buttons), el('p.dim', null, '最後まで打ったハンドがまだありません。')); return root; }
-  let picked = 0;
-  const detail = el('div');
-  const list = el('div.worst');
-  const show = (k) => {
-    picked = k;
-    list.replaceChildren(...a.worst.map(({ r, hand }, i) => el('button', { 'aria-pressed': String(i === picked), onclick: () => show(i) },
-      el('span', null, `ハンド ${hand}　${STREET[r.street]}`), el('span', null, high(r.cards).map((c) => pc(c))), el('b.' + r.grade, null, `損 ${two(r.loss)}BB`),
-      el('small', null, `あなた: ${actionLabel(r.choices[r.chosen].action, r.choices[r.chosen].amount)}　→　一番良い手: ${actionLabel(best(r).action, best(r).amount)}`))));
-    const x = a.worst[k];
-    detail.replaceChildren(...(x ? [el('div.row', { style: 'justify-content:space-between;margin-top:16px' }, el('h2', { style: 'margin:0' }, `ハンド ${x.hand} ${STREET[x.r.street]}の分析`), el('button', { onclick: () => look(x.seq) }, 'このハンドを卓で見る')), recordView(x.r)] : []));
-  };
-  show(0);
-  root.append(el('h1', null, '対戦の分析'), el('div.row', null, buttons), verdict(a), points(a, look),
-    el('div.panel.sum', null, el('div', null, el('small', null, kind(a.match)), el('b', null, outcome(a))),
-      el('div', null, el('small', null, '記録したハンド'), el('b', null, a.real.length)),
-      el('div', null, el('small', null, '最善か良い判断'), el('b', null, a.rows.length ? `${a.good} / ${a.rows.length}` : '—')),
-      el('div', null, el('small', null, withTerms('EV ロスの合計')), el('b', null, `${two(a.loss)}BB`)),
-      el('div', null, el('small', null, '1 判断の平均 (ポット比)'), el('b', null, a.rows.length ? pct(a.ratio, 2) : '—'))),
-    a.rows.some(({ r }) => r.prize) ? el('p.dim', null, withTerms('賞金が関わる場面の EV ロスは、賞金の期待額 (ICM) を BB に直した値です。チップだけで数えた損より大きく出ることがあります。')) : '',
-    el('div.panel', { style: 'margin-top:16px' }, el('h2', null, `全ハンドの振り返り (${a.real.length} ハンド)`), review(a, look)),
-    el('div.split', { style: 'margin-top:16px' },
-      el('div.panel', null, el('h2', null, '結果と運'), el('p', null, luck(a)), a.line.length > 2 && flow(a, look),
-        a.rows.length > 0 && [el('h2', null, '場面別の損'), spotTable(a.rows.map(({ r }) => ({ k: r.situation, x: share(r) })), KINDS)],
-        a.leak && a.leak.loss >= 0.05 && el('p', null, '損が一番大きかった場面は「', el('b', null, KINDS[a.leak.k] || a.leak.k), `」です。${a.leak.n} 回の判断で合わせて ${two(a.leak.loss)}BB、損全体の ${pct(a.leak.part, 0)}でした。`),
-        el('p.dim', null, '割合は、1 回ごとの損をポットに対する割合に直してから数えています。大きなポットの 1 回だけで決まらないようにするためです。'),
-        el('h2', null, '打ち方の傾向'),
-        el('p.dim', null, withTerms('各場面の均衡の頻度を足し上げて、「均衡なら何回だったか」と比べます。偶然で起こる幅を超えた時だけ、傾向と判定します。')),
+  if (!a.real.length) { root.append(el('h1', null, title), el('div.row', null, buttons), el('p.dim', null, '最後まで打ったハンドがまだありません。')); return root; }
+  const foe = foeName(a.match.rules.opponent, await opponents()), known = spots(a.rows.map(({ r }) => ({ k: r.situation, x: share(r) }))).some((x) => x.n >= FEW), tried = a.habits.filter((h) => h.n > 0);
+  root.append(el('h1', null, title), el('div.row', null, buttons), verdict(a), fixes(a, look),
+    el('div.panel', { style: 'margin-top:16px' }, el('h2', null, `全ハンドの振り返り (${a.real.length} ハンド)`), a.skipped > 0 && el('p.dim', null, `番号が飛んでいる所は、自動で省略した明らかなフォールドです (${a.skipped} 回)。`), review(a, look)),
+    el('div.panel', { style: 'margin-top:16px' }, el('h2', { style: 'margin-top:0' }, 'Claude に対戦全体を解説してもらう'), askClaude(prompt(a))),
+    el('div.panel', { style: 'margin-top:16px' }, el('h2', { style: 'margin-top:0' }, 'もっと詳しく'),
+      fold('luck', a.ring ? '勝ち負けの推移と運' : 'スタックの推移と運', () => [el('p', null, luck(a)), a.line.length > 2 && flow(a, look)]),
+      fold('spots', '場面別の損', () => (known ? [spotTable(a.rows.map(({ r }) => ({ k: r.situation, x: share(r) })), KINDS), el('p.dim', null, '割合は、1 回ごとの損をポットに対する割合に直してから数えています。大きなポットの 1 回だけで決まらないようにするためです。')]
+        : el('p', null, `同じ場面の判断が ${FEW} 回に届くと、場面ごとの損を比べられます。対戦をまたいだ集計は、「成績と復習」で見られます。`))),
+      fold('habits', '打ち方の傾向', () => (tried.some((h) => h.n >= NEED) ? [el('p.dim', null, withTerms('各場面の均衡の頻度を足し上げて、「均衡なら何回だったか」と比べます。偶然で起こる幅を超えた時だけ、傾向と判定します。')),
         el('table', null, el('tr', null, ['行動', '場面', '均衡なら', '実際', '判定'].map((t) => el('th', null, t))),
-          a.habits.filter((h) => h.n > 0).map((h) => el('tr', null, el('td', null, h.name), el('td', null, h.n), el('td', null, `${h.want.toFixed(1)} ± ${h.sd.toFixed(1)}`), el('td', null, h.did), el('td' + (['more', 'less'].includes(h.verdict) ? '.mistake' : '.dim'), null, says(h))))),
-        a.last && a.match.rules.format !== 'mtt' && reveal(a.last.seats, { key: a.match.id, mixed: a.match.rules.opponent === 'mixed' }),
-        el('p.dim', null, [a.skipped > 0 && `自動で省略した明らかなフォールド ${a.skipped} 回は、判断の集計に入っていません${a.ring ? ` (その間に払ったブラインドとアンティ ${num(a.idle)}BB は、損益の合計に含めています)` : ''}。`, a.hints > 0 && `ヒントを見た判断 ${a.hints} 件は除いています。`, a.vague > 0 && `「保留」の判断 ${a.vague} 件 (計算の誤差より小さい差で、良し悪しを決められないもの) も除いています。`, a.redo > 0 && `巻き戻しで中断・打ち直したハンド ${a.redo} 件は除いています。`].filter(Boolean).join(''))),
-      el('div.panel', null, el('h2', null, '損の大きかった判断'), a.worst.length ? list : el('p.dim', null, a.rows.length ? '「不正確」以下の判断はありませんでした。' : '採点した判断はありませんでした。'),
-        el('h2', null, 'Claude に対戦全体を解説してもらう'), askClaude(prompt(a)), detail)));
+          tried.map((h) => el('tr', null, el('td', null, h.name), el('td', null, h.n), el('td', null, `${h.want.toFixed(1)} ± ${h.sd.toFixed(1)}`), el('td', null, h.did), el('td' + (['more', 'less'].includes(h.verdict) ? '.mistake' : '.dim'), null, says(h)))))]
+        : el('p', null, `同じ種類の判断が ${NEED} 回に届くと、降りすぎ・攻めすぎなどの傾向を調べられます。`))),
+      fold('rank', '評価の決め方と、集計に入れていないもの', () => rankNote(a)),
+      foe && el('p.dim', { style: 'margin-top:14px' }, foe),
+      a.last && a.match.rules.format !== 'mtt' && reveal(a.last.seats, { key: a.match.id, opponent: a.match.rules.opponent })));
   return root;
 }

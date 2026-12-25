@@ -1,7 +1,7 @@
 /* 卓の表示と動き。1200×700 の座標で組み、窓の大きさに合わせて全体を拡大・縮小する。
    要素は作り直さずに使い回すので、チップやカードの動きがコマをまたいで途切れない。 */
 import { el, num, pct, high, SEATS, ACTION } from './common.js';
-import { TIME } from './replay.js';
+import { TIME, WATCH } from './replay.js';
 
 const W = 1200, H = 700;
 /** 席の中心 (x, y) と、ベットを置く場所 (bx, by)。0 番が自分で、時計回り */
@@ -76,6 +76,7 @@ export class Stage {
   /** 席を並べ直す。ハンドの最初に 1 回呼ぶ */
   setup(v) {
     this.view = v;
+    this.me = v.seats.find((x) => x.hero).pos;
     this.seats.clear();
     this.people.replaceChildren();
     this.fx.replaceChildren();
@@ -134,7 +135,7 @@ export class Stage {
     this.wake?.();
   }
   /** チップを a から b へ動かす。線で道筋を、札で金額を見せる */
-  fly(a, b, x, { delay = 0, ms = MOVE, pre = '', big = 1 } = {}) {
+  fly(a, b, x, { delay = 0, ms = MOVE, pre = '', big = 1, mute = false } = {}) {
     if (!this.k || this.skipped) return;
     const [dx, dy] = [a.x - b.x, a.y - b.y];
     const once = (e, frames, t, opt) => {
@@ -144,7 +145,7 @@ export class Stage {
     };
     once(el('div.streak', { style: `left:${a.x}px;top:${a.y}px;width:${Math.hypot(dx, dy)}px;rotate:${Math.atan2(-dy, -dx)}rad` }),
       [{ transform: 'scaleX(0)', opacity: 1 }, { transform: 'scaleX(1)', opacity: 0.9, offset: 0.6 }, { transform: 'scaleX(1)', opacity: 0 }], ms * 1.5, { delay, easing: 'ease-out' });
-    once(el('div.flying', { style: `left:${b.x}px;top:${b.y}px` }, chips(x), this.sum(el('b'), x, pre)), [
+    once(el('div.flying', { style: `left:${b.x}px;top:${b.y}px` }, chips(x), mute ? null : this.sum(el('b'), x, pre)), [
       { transform: `translate(-50%,-50%) translate(${dx}px,${dy}px) scale(${0.85 * big})` },
       { transform: `translate(-50%,-50%) translate(${dx / 2}px,${dy / 2 - 24}px) scale(${1.12 * big})`, offset: 0.5 },
       { transform: `translate(-50%,-50%) scale(${big})` },
@@ -221,7 +222,7 @@ export class Stage {
     const hero = v.seats.find((x) => x.hero);
     const who = over && f.open ? v.seats.find((x) => x.pos === f.winners[0]) : f.seats.get(hero.pos).folded ? null : hero;
     const m = who?.made.find((q) => q.board === f.board);
-    this.plaque.textContent = m ? m.name : '';
+    this.plaque.textContent = m ? (over && f.open ? `${who.hero ? 'あなた' : who.name + ' '}${f.winners.length > 1 ? '' : 'の勝ち'}: ${m.name}` : m.name) : '';
     this.plaque.classList.toggle('on', !!m);
     this.plaque.classList.toggle('win', over && !!m);
     const all = [...this.cards, ...(who ? this.seats.get(who.pos).hole.children : [])];
@@ -254,6 +255,8 @@ export class Stage {
     this.skipped = false;
     for (const f of frames) {
       if (this.skipped || !k) break;
+      // 自分が降りた後の、ほかの人の動きはゆっくり見せる
+      this.k = f.pos !== this.me && f.seats.get(this.me)?.folded ? k * WATCH : k;
       await this.step(f);
     }
     if (frames.length) { this.paint(frames.at(-1)); this.onframe?.(frames.at(-1)); this.turn(null); }
@@ -362,7 +365,7 @@ export class Stage {
     this.paint(f);
     for (const p of f.winners) {
       const o = this.seats.get(p);
-      this.fly(POT, o.at, f.wins.get(p), { delay: 60, ms: 620, pre: '+', big: 1.2 });
+      this.fly(POT, o.at, f.wins.get(p), { delay: 60, ms: 620, big: 1.2, mute: true });
       this.ring(o.x.hero ? 'win' : 'chip', o.x.hero ? 420 : 600, o.x.hero ? 1 : 0.8);
       if (o.x.hero) this.ring('gather', 540, 0.8);
       const e = this.sum(el('div.gain', { style: `left:${o.at.x}px;top:${o.at.y - 92}px` }), f.wins.get(p), '+');

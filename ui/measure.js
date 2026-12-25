@@ -47,6 +47,6 @@ export function spanStyle(b, max) {
 /** engine の grade() と同じ決まりで採点する */
 export function gradeOf(loss, freq, pot) {
   const x = loss / Math.max(1, pot);
-  if (loss < 0.005 || x < 0.005 || freq >= 0.1) return freq > 0.15 ? 'best' : 'good';
+  if (loss < 0.005 || freq >= 0.1) return 'best';
   return x < 0.02 ? 'good' : x < 0.06 ? 'inaccuracy' : x < 0.15 ? 'mistake' : 'blunder';
 }

@@ -2,13 +2,14 @@
 //! 累積後悔値と累積戦略はノードごとの倍率つき 16bit で保持し、メモリを抑える。
 use crate::cards::*;
 use crate::icm::utility;
-use crate::persona::{bend, Move, Traits};
+use crate::persona::{bend, feel, Lead, Move, Setting, Sight, Traits};
 use crate::tree::*;
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
 
+pub mod census;
 mod fast;
 use fast::{Fast, Task};
 
@@ -105,6 +106,8 @@ struct Board {
     order: [Vec<Ranked>; 2],
     /// 両者の全ハンドの中での強さの順位 (0〜1)。使う時に計算する
     rank: OnceLock<[Vec<f32>; 2]>,
+    /// 人が感じる強さ (ドローを含む)。実際のプレイヤーの癖を使う時だけ計算する
+    feel: OnceLock<[Vec<f32>; 2]>,
 }
 
 struct Store {
@@ -135,11 +138,11 @@ pub struct Game {
 
 /// 終端での損益。sunk はその時点で降りた場合の損益 (表示の基準)
 #[derive(Clone, Copy, Default)]
-struct Pay {
-    win: f32,
-    lose: f32,
-    tie: f32,
-    sunk: f32,
+pub(crate) struct Pay {
+    pub win: f32,
+    pub lose: f32,
+    pub(crate) tie: f32,
+    pub sunk: f32,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -317,7 +320,7 @@ fn layout(ranges: [Hands; 2], board: &[Card], with_order: bool) -> Result<Layout
     let players = players;
     let mut orbits: HashMap<Vec<(u8, u8)>, Arc<[Orbit; 2]>> = HashMap::new();
     let mut orbit = |s: &Vec<(u8, u8)>| (!s.is_empty()).then(|| orbits.entry(s.clone()).or_insert_with(|| Arc::new([0, 1].map(|p: usize| Orbit::new(&players[p], s)))).clone());
-    let mut levels: Vec<Vec<Board>> = vec![vec![Board { mask, orbit: orbit(&root_sym), deals: vec![], order: Default::default(), rank: OnceLock::new() }]];
+    let mut levels: Vec<Vec<Board>> = vec![vec![Board { mask, orbit: orbit(&root_sym), deals: vec![], order: Default::default(), rank: OnceLock::new(), feel: OnceLock::new() }]];
     let mut sym = vec![root_sym]; // 盤面ごとの対称性 (祖先すべてで成り立つもの)
     for _ in board.len()..5 {
         let cur = levels.last_mut().unwrap();
@@ -337,7 +340,7 @@ fn layout(ranges: [Hands; 2], board: &[Card], with_order: bool) -> Result<Layout
                 } else {
                     b.deals.push(Deal { card: c, child: next.len(), iso: vec![] });
                     let left: Vec<_> = sy.iter().copied().filter(|x| x.0 != s && x.1 != s).collect();
-                    next.push(Board { mask: b.mask | 1 << c, orbit: orbit(&left), deals: vec![], order: Default::default(), rank: OnceLock::new() });
+                    next.push(Board { mask: b.mask | 1 << c, orbit: orbit(&left), deals: vec![], order: Default::default(), rank: OnceLock::new(), feel: OnceLock::new() });
                     next_sym.push(left);
                 }
             }
@@ -376,10 +379,14 @@ fn pairs() -> impl Iterator<Item = [Card; 2]> {
 
 impl Spot {
     pub fn new(g: &Game, path: &[Step]) -> Spot {
+        let hands = [0, 1].map(|p| g.players[p].cards.iter().copied().zip(g.players[p].weight.iter().copied()).collect());
+        Self::from(&hands, &g.board, &g.tree.cfg, path)
+    }
+
+    pub fn from(hands: &[Hands; 2], board: &[Card], cfg: &TreeConfig, path: &[Step]) -> Spot {
         let hands = [0, 1].map(|p| {
-            let me = &g.players[p];
-            let top = me.weight.iter().copied().fold(1e-9, f32::max);
-            let w: std::collections::HashMap<[Card; 2], f32> = me.cards.iter().zip(&me.weight).map(|(c, w)| ([c[0].max(c[1]), c[0].min(c[1])], w / top)).collect();
+            let top = hands[p].iter().map(|x| x.1).fold(1e-9, f32::max);
+            let w: std::collections::HashMap<[Card; 2], f32> = hands[p].iter().map(|(c, w)| ([c[0].max(c[1]), c[0].min(c[1])], w / top)).collect();
             // 0 に丸めて消えるハンドが出ないよう、持っているハンドは最低 1 にする
             pairs()
                 .flat_map(|c| {
@@ -388,7 +395,7 @@ impl Spot {
                 })
                 .collect()
         });
-        Spot { hands, board: g.board.clone(), config: g.tree.cfg.clone(), path: path.to_vec() }
+        Spot { hands, board: board.to_vec(), config: cfg.clone(), path: path.to_vec() }
     }
 
     /// 同じ局面をもう一度用意する
@@ -644,7 +651,7 @@ impl Game {
                 Self::average(&self.store[lvl], bi * self.tree.level_size[lvl] + offset, na, n, &mut sigma);
                 if *player != p {
                     if let Mode::Exploit(t) = &mode {
-                        self.bend_all(t, actions, *player, board, &mut sigma);
+                        self.bend_all(t, ni, actions, *player, board, &mut sigma);
                     }
                     out.fill(0.0);
                     let mut r = vec![0.0; n];
@@ -708,7 +715,7 @@ impl Game {
                     let mut s = vec![0.0; n * actions.len()];
                     Self::average(&self.store[node.level], bi * self.tree.level_size[node.level] + offset, actions.len(), n, &mut s);
                     if let Some((q, t)) = habit.filter(|x| x.0 == *player) {
-                        self.bend_all(t, actions, q, &self.levels[node.level][bi], &mut s);
+                        self.bend_all(t, ni, actions, q, &self.levels[node.level][bi], &mut s);
                     }
                     for (r, x) in reach[*player].iter_mut().zip(&s[a * n..]) {
                         *r *= x;
@@ -777,7 +784,19 @@ impl Game {
             .collect())
     }
 
-    fn bend_all(&self, t: &Traits, actions: &[Action], player: usize, board: &Board, sigma: &mut [f32]) {
+    /// コールする額が、それを除いたポットの何倍か
+    fn price(&self, ni: usize, player: usize) -> f32 {
+        let c = &self.tree.nodes[ni].commit;
+        let call = c[1 - player] - c[player];
+        call / (self.tree.cfg.pot + c[0] + c[1] - call)
+    }
+
+    fn feels<'a>(&self, board: &'a Board) -> &'a [Vec<f32>; 2] {
+        let rank = self.ranks(board);
+        board.feel.get_or_init(|| [0, 1].map(|p: usize| rank[p].iter().zip(&self.players[p].mask).map(|(r, h)| if h & board.mask == 0 { feel(*r, *h, board.mask) } else { *r }).collect()))
+    }
+
+    fn bend_all(&self, t: &Traits, ni: usize, actions: &[Action], player: usize, board: &Board, sigma: &mut [f32]) {
         let moves: Vec<Move> = actions
             .iter()
             .map(|a| match a {
@@ -787,11 +806,13 @@ impl Game {
             })
             .collect();
         let rank = &self.ranks(board)[player];
+        let seen = if t.habit.is_some() { &self.feels(board)[player] } else { rank };
+        let scene = Setting::post(board.mask.count_ones() as usize - 2, self.price(ni, player), self.tree.nodes[ni].st.map_or(Lead::Open, |s| s.lead()), false);
         let n = rank.len();
         let mut p = vec![0.0; moves.len()];
         for h in 0..n {
             (0..p.len()).for_each(|a| p[a] = sigma[a * n + h]);
-            bend(t, false, &moves, &mut p, rank[h]);
+            bend(t, &scene, &moves, &mut p, Sight { rank: rank[h], feel: seen[h] });
             (0..p.len()).for_each(|a| sigma[a * n + h] = p[a]);
         }
     }
@@ -913,7 +934,7 @@ impl Game {
     }
 }
 
-fn pay_table(c: &TreeConfig, node: &Node) -> [Pay; 2] {
+pub(crate) fn pay_table(c: &TreeConfig, node: &Node) -> [Pay; 2] {
     let x = node.commit[0].min(node.commit[1]);
     let pot = c.pot + 2.0 * x;
     let rake = (pot * c.rake).min(c.rake_cap);

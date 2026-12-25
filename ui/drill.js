@@ -86,7 +86,7 @@ export function startDrill(root, list, back) {
       side.replaceChildren(el('h2', null, el('span.' + (ok ? 'good' : 'mistake'), null, ok ? '正解' : '不正解'), `　${actionLabel(c.action, c.amount)} は「${GRADE[g]}」`),
         el('p', null, ok && repeat ? '前回と同じ手ですが、均衡でも使う手です。' : ok ? `前回は ${actionLabel(before.action, before.amount)} を選び、${r.loss.toFixed(2)}BB 損をしていました。` : repeat ? `前回と同じ間違いです。${loss.toFixed(2)}BB の損になります。` : `前回は ${actionLabel(before.action, before.amount)}。今回の手も ${loss.toFixed(2)}BB の損になります。`),
         el('p.dim', null, again ? 'さっき間違えた問題の解き直しなので、正解数には数えません。' : s.done ? '間をあけて 5 回続けて正解したので、この問題は卒業です。' : ok ? `次は ${DAYS[s.step - 1]} 日後に出します。` : 'この回の最後と、明日もう一度出します。'),
-        el('div.row', null, next, el('button', { onclick: () => document.dispatchEvent(new CustomEvent('review', { detail: { match: x.match, seq: x.seq, records: true, mode: x.rules.mode } })) }, 'このハンドを卓で見る')),
+        el('div.row', null, next, el('button', { onclick: () => document.dispatchEvent(new CustomEvent('review', { detail: { match: x.match, seq: x.seq, at: x.i, records: true, mode: x.rules.mode } })) }, 'このハンドを卓で見る')),
         el('hr'), recordView(r));
       useKeys(side, [], next);
       side.scrollIntoView({ block: 'nearest' });

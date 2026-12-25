@@ -135,7 +135,9 @@ impl PreflopConfig {
         };
         let mut s = vec![open.min(eff)];
         let mult = if !limp {
-            [if self.in_position(y, x) { 3.0 } else { 4.0 }, if self.in_position(x, y) { 2.2 } else { 2.5 }]
+            // 位置が悪い側は、深いほど大きくする。100BB で BB は 2BB に 9.5BB、2.5BB に 13BB、3BB に 14BB。SB は 2.5BB に 12BB
+            let more = if y == 5 { 0.75 + 0.9 * (open - 2.0).clamp(0.0, 0.5) - 1.2 * (open - 2.5).clamp(0.0, 0.5) } else { 0.8 };
+            [if self.in_position(y, x) { 3.0 } else { 4.0 + ((eff - 50.0) / 50.0).clamp(0.0, 1.0) * more }, if self.in_position(x, y) { 2.2 } else { 2.5 }]
         } else {
             // リンプへのレイズは、BB を基準にした額になる
             [if x == 4 { 3.5 } else if self.in_position(y, x) { 4.0 } else { 5.0 }, 3.0]
@@ -158,7 +160,7 @@ impl PreflopConfig {
         if main > 1.0 {
             return vec![own.unwrap_or(main)];
         }
-        let raise = if x == 4 { open_from_sb(self.raise) } else { self.raise };
+        let raise = if x == 4 && self.players > 2 { open_from_sb(self.raise) } else { self.raise };
         let both = [Some(1.0), own.or((self.raise > 0.0).then_some(raise))];
         both.into_iter().flatten().filter(|o| self.only.is_none_or(|limp| limp == (*o <= 1.0))).collect()
     }
@@ -246,19 +248,19 @@ pub fn probability(h: usize, j: usize) -> f32 {
 }
 
 /// 取り分の式の係数と、測った局面ごとの補正。
-/// 代表的な 11 の局面 (100BB のオープンにコール、3 ベット、4 ベット、リンプ、40BB と 18BB) で、フロップ 24 種類を最後まで解き、
+/// 代表的な 22 の局面 (100BB のオープンにコール、3 ベット、4 ベット、リンプ、40BB と 20BB 前後、狭いレンジと広いレンジのオープン、BB が弱い手まで守る浅いスタック) で、フロップ 24 種類を最後まで解き、
 /// ハンドごとにポットの何割を取れたかを測った。その値に、下の `shares` の式を最小二乗で当てはめ、残った差を表にしてある。
-/// 並び: 係数 34 個、続けて局面ごとに [主導権の向き, 残りスタック÷ポット, OOP の 169 個, IP の 169 個]
+/// 並び: 係数 34 個、続けて局面ごとに [主導権の向き, 残りスタック÷ポット, 主導権を持つ側のレンジの強さ (無ければ 0), OOP の 169 個, IP の 169 個]
 struct Measured {
     k: [f32; 34],
-    spots: Vec<(f32, f32, Vec<f32>, Vec<f32>)>,
+    spots: Vec<([f32; 3], Vec<f32>, Vec<f32>)>,
 }
 
 fn measured() -> &'static Measured {
     static T: OnceLock<Measured> = OnceLock::new();
     T.get_or_init(|| {
         let v: Vec<f32> = include_bytes!("../data/share.bin").chunks_exact(4).map(|b| f32::from_le_bytes(b.try_into().unwrap())).collect();
-        let spots = v[34..].chunks_exact(2 + 2 * N).map(|c| (c[0], c[1], c[2..2 + N].to_vec(), c[2 + N..].to_vec())).collect();
+        let spots = v[34..].chunks_exact(3 + 2 * N).map(|c| ([c[0], c[1], c[2]], c[3..3 + N].to_vec(), c[3 + N..].to_vec())).collect();
         Measured { k: v[..34].try_into().unwrap(), spots }
     })
 }
@@ -278,19 +280,23 @@ fn traits(c: usize) -> [f32; 11] {
 
 /// ポットのうち h が j から取れる割合 [h*169+j]。0〜1 を外れる値は、ポットを超えて取る・失うことを表す。
 /// pos, init = h の側から見たポジションと主導権 (あれば 1、なければ -1、主導権はリンプなら 0)、spr = 残りスタック÷ポット
-fn shares(pos: f32, init: f32, spr: f32) -> Vec<f32> {
+/// strong = 主導権を持つ側のレンジの強さ (ランダムな手に対する勝率の平均)。分からなければ None
+fn shares(pos: f32, init: f32, spr: f32, strong: Option<f32>) -> Vec<f32> {
     let (t, Measured { k, spots }) = (tables(), measured());
     let (lo, hi) = t.strength.iter().fold((1.0f32, 0.0f32), |(a, b), &x| (a.min(x), b.max(x)));
     // 残りが浅いほど勝率どおりに分ける。deep は残りの深さによる変化
     let (depth, deep) = ((spr / 3.0).clamp(0.0, 1.0), (spr.clamp(1.0, 60.0) / 6.0).ln());
-    // 似た局面 (主導権の向きが同じで、残りの深さが近いもの) の補正を混ぜる
+    // 似た局面 (主導権の向きが同じで、残りの深さと、主導権を持つ側のレンジの強さが近いもの) の補正を混ぜる
     let mut own = [vec![0.0f32; N], vec![0.0f32; N]];
-    let near = |s: f32| (-0.5 * (s / spr.max(0.1)).ln().powi(2)).exp();
-    let same: Vec<_> = spots.iter().filter(|s| (s.0 - pos * init).abs() < 0.5).collect();
-    let total = 0.5 + same.iter().map(|s| near(s.1)).sum::<f32>();
+    let near = |[_, d, q]: [f32; 3]| {
+        let r = strong.map_or(0.0, |s| if q > 0.0 { (q - s) / 0.03 } else { 0.0 });
+        (-0.5 * ((d / spr.max(0.1)).ln().powi(2) + r * r)).exp()
+    };
+    let same: Vec<_> = spots.iter().filter(|s| (s.0[0] - pos * init).abs() < 0.5).collect();
+    let total = 0.5 + same.iter().map(|s| near(s.0)).sum::<f32>();
     for s in same {
-        let w = near(s.1) / total * (spr / 1.7).clamp(0.0, 1.0);
-        let (a, b) = if pos > 0.0 { (&s.3, &s.2) } else { (&s.2, &s.3) };
+        let w = near(s.0) / total * (spr / 1.7).clamp(0.0, 1.0);
+        let (a, b) = if pos > 0.0 { (&s.2, &s.1) } else { (&s.1, &s.2) };
         add(&mut own[0], a, w);
         add(&mut own[1], b, w);
     }
@@ -430,12 +436,15 @@ struct Spot {
     call: [Vec<f32>; 2],
     /// ここで降りた時の [x の価値, y の価値]
     fold: [f32; 2],
+    /// 取り分をレンジの強さに合わせて作り直すための値: (ポジション, 主導権, 残り÷ポット), 金額
+    remake: Option<([f32; 3], Behind)>,
 }
 
 /// (局面番号, アクションごとの価値, 到達確率)
 type Record = Vec<(usize, Vec<Vec<f32>>, Vec<f32>)>;
 
 /// コールした y の後ろに人が残る時に、価値表を作り直すための値。[x, y] の順
+#[derive(Clone)]
 struct Behind {
     share: Vec<f32>,
     /// share の行と列を入れ替えたもの (y の側から見る時に使う)
@@ -508,10 +517,11 @@ impl Line {
                 let lose = [value(bx - s, by - s + pot - rake(pot))[0], value(bx - s + pot - rake(pot), by - s)[1]];
                 // 最後にレイズした側が主導権を持つ。リンプにコール (チェック) したポットには無い
                 let init = if limp && k == 0 { 0.0 } else if k % 2 == 0 { 1.0 } else { -1.0 };
-                let share = shares(pos, init, left / pot);
+                let share = shares(pos, init, left / pot, None);
                 let flip = (0..N * N).map(|i| share[i % N * N + i / N]).collect();
                 let m = Behind { share, flip, lose, win: win(pot), win3: win(pot + s - c.blind(5)), base };
                 let call = m.table(0.0, 0.0);
+                let remake = (left > 0.0 && init != 0.0).then(|| ([pos, init, left / pot], m.clone()));
                 if k == 0 && left > 0.0 && y < 5 {
                     rest = Some(m);
                 }
@@ -520,7 +530,7 @@ impl Line {
                 let f = if k % 2 == 0 { value(bx + gain, by - put) } else { value(bx - put, by + gain) };
                 // リンプに対して BB は降りる必要がない
                 let ban = (k == 0 && limp && y == 5).then_some(0);
-                Spot { size: s, info: Info::new(if k + 1 == n { 2 } else { 3 }, ban), call, fold: [f[0] - base[0], f[1] - base[1]] }
+                Spot { size: s, info: Info::new(if k + 1 == n { 2 } else { 3 }, ban), call, fold: [f[0] - base[0], f[1] - base[1]], remake }
             })
             .collect();
         Line { y, jam, limp, spots, behind: rest }
@@ -624,8 +634,41 @@ impl Opener {
         out
     }
 
+    /// 取り分を、これまでの平均戦略での「主導権を持つ側のレンジの強さ」に合わせて作り直す
+    fn update_shares(&mut self) {
+        let mean = |r: &[f32]| {
+            let (w, e) = r.iter().enumerate().fold((1e-6, 0.0), |(w, e), (h, f)| (w + f * class_combos(h), e + f * class_combos(h) * tables().strength[h]));
+            e / w
+        };
+        let opens = self.info.norm(&self.info.sum);
+        for (i, (_, lines)) in self.kinds.iter_mut().enumerate() {
+            let open = &opens[(i + 1) * N..(i + 2) * N];
+            lines.par_iter_mut().for_each(|l| {
+                // [x, y] の、ここまでレイズしてきたレンジ。局面 k では、k が偶数なら x、奇数なら y が主導権を持つ
+                let mut raised = [open.to_vec(), vec![1.0; N]];
+                for k in 0..l.spots.len() {
+                    let s = &mut l.spots[k];
+                    if let Some(([pos, init, spr], b)) = &mut s.remake {
+                        b.share = shares(*pos, *init, *spr, Some(mean(&raised[k % 2])));
+                        b.flip = (0..N * N).map(|i| b.share[i % N * N + i / N]).collect();
+                        if k == 0 && l.behind.is_some() {
+                            l.behind = Some(b.clone());
+                        } else {
+                            s.call = b.table(0.0, 0.0);
+                        }
+                    }
+                    if s.info.na == 3 {
+                        let a = s.info.norm(&s.info.sum);
+                        raised[1 - k % 2] = had(&raised[1 - k % 2], &a[2 * N..]);
+                    }
+                }
+            });
+        }
+    }
+
     /// コールの後ろに残る人の動きを、これまでの平均戦略から見積もり直す
     fn update_behind(&mut self) {
+        self.update_shares();
         for (_, lines) in self.kinds.iter_mut() {
             let rate: Vec<(f32, f32)> = lines.iter().map(|l| (l.spots[0].info.rate(1), if l.spots[0].info.na == 3 { l.spots[0].info.rate(2) } else { 0.0 })).collect();
             lines.par_iter_mut().enumerate().for_each(|(i, l)| {
@@ -695,14 +738,14 @@ impl Opener {
                     }
                     let keep: Vec<usize> = (0..v.len()).filter(|a| Some(*a) != ban).collect();
                     // 降りる価値を 0 として表示する
-                    let ev = keep.iter().map(|&a| &v[a]).flat_map(|a| (0..N).map(|h| if m[h] > 1e-9 { a[h] / m[h] - s.fold[1 - k % 2] } else { 0.0 }).collect::<Vec<_>>()).collect();
+                    let ev: Vec<f32> = keep.iter().map(|&a| &v[a]).flat_map(|a| (0..N).map(|h| if m[h] > 1e-9 { a[h] / m[h] - s.fold[1 - k % 2] } else { 0.0 }).collect::<Vec<_>>()).collect();
                     out.push(Chart {
                         kind: PreflopConfig::kind(l.limp, l.jam, k),
                         seat: me,
                         versus: if me == x { l.y } else { x },
                         actions: keep.iter().map(|&a| actions[a]).collect(),
                         amounts: keep.iter().map(|&a| amounts[a]).collect(),
-                        freq: keep.iter().flat_map(|&a| s.info.a(a).to_vec()).collect(),
+                        freq: settle(keep.iter().flat_map(|&a| s.info.a(a).to_vec()).collect(), &ev),
                         ev,
                     });
                 }
@@ -710,6 +753,21 @@ impl Opener {
         }
         out
     }
+}
+
+/// ほとんど起こらない場面 (5 ベットなど) では、学習が進まず、EV がはっきり低い行動の割合が残ることがある。
+/// 一番良い行動より 0.25BB 以上低い行動の割合を、一番良い行動へ移す
+fn settle(mut freq: Vec<f32>, ev: &[f32]) -> Vec<f32> {
+    let na = freq.len() / N;
+    for h in 0..N {
+        let best = (0..na).max_by(|&a, &b| ev[a * N + h].total_cmp(&ev[b * N + h])).unwrap();
+        for a in 0..na {
+            if ev[a * N + h] < ev[best * N + h] - 0.25 {
+                freq[best * N + h] += std::mem::take(&mut freq[a * N + h]);
+            }
+        }
+    }
+    freq
 }
 
 pub fn solve(c: &PreflopConfig, iterations: u32) -> Result<Preflop, String> {
@@ -951,14 +1009,18 @@ mod tests {
             let (a, b) = (at(v[0]), at(v[1]));
             if v.get(2) == Some(&'s') || a == b { a * 13 + b } else { b * 13 + a }
         };
-        // その手で降りる割合
-        let fold = |kind: &str, seat, versus, s: &str| p.charts.iter().find(|x| (x.kind, x.seat, x.versus) == (kind, seat, versus)).unwrap().freq[hand(s)];
+        // その手で降りる割合と、降りないほうがどれだけ得か
+        let fold = |kind: &str, seat, versus, s: &str| {
+            let (c, h) = (p.chart(kind, seat, versus).unwrap(), hand(s));
+            (c.freq[h], (1..c.actions.len()).map(|a| c.ev[a * N + h]).fold(f32::MIN, f32::max) - c.ev[h])
+        };
         let mut bad = vec![];
         let mut check = |kind: &str, seat, versus, list: &str, stay: bool| {
             for s in list.split(' ') {
-                let f = fold(kind, seat, versus, s);
-                if (f < 0.5) != stay {
-                    bad.push(format!("{kind} {seat} {versus} {s} 降りる {f:.2}"));
+                let (f, gain) = fold(kind, seat, versus, s);
+                // 差がポットの 2% (約 0.08BB) に届かない手は、どちらを選んでも採点が「良い」になる境目なので見ない
+                if (f < 0.5) != stay && gain.abs() > 0.08 {
+                    bad.push(format!("{kind} {seat} {versus} {s} 降りる {f:.2} 差 {gain:+.3}"));
                 }
             }
         };

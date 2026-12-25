@@ -43,6 +43,7 @@ export function raisePad({ view, money, unit, go, armed }) {
   const row = el('div.sizes', null, list.map((s, n) =>
     el('button.size.a-' + (s.a === 'allin' ? 'allin' + (armed ? '.armed' : '') : 'raise'), { onclick: () => go(s), title: `${ACTION[s.a]} ${money(s.x)}` },
       el('small', null, s.a === 'allin' ? (armed ? 'もう 1 回で' : 'オールイン') : ratio(view, s.x)), el('b', null, s.a === 'allin' && armed ? '確定' : money(s.x)), el('kbd', null, s.a === 'allin' ? 'A' : n + 1))));
+  if (armed) return [el('p.sure', { role: 'status' }, 'オールインでよければ、もう一度押してください (A)。やめる時は、ほかのボタンを選びます。'), row];
   if (!d.raise || d.raise[1] - d.raise[0] < 0.6) return [row];
 
   const [low, high] = d.raise, K = 400;

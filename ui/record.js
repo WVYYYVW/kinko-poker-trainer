@@ -152,11 +152,11 @@ export async function initRecords(root) {
   const cur = list.find((m) => m.id === picked) || list[0];
   picked = cur?.id;
   const kind = (m) => `${m.rules.mode === 'real' ? '実践: ' : ''}${m.title || FORMAT[m.rules.format]}　${m.rules.format === 'mtt' ? `${m.rules.entrants} 人` : `${m.rules.players} 人`}・${m.rules.stack}BB`;
-  const go = (match, seq, end) => document.dispatchEvent(new CustomEvent('review', { detail: { match, seq, end, records: true, mode: all.find((m) => m.id === match)?.rules.mode } }));
+  const go = (match, seq, end, at) => document.dispatchEvent(new CustomEvent('review', { detail: { match, seq, end, at, records: true, mode: all.find((m) => m.id === match)?.rules.mode } }));
   if (showing !== null && of.has(showing)) {
     // 実践の分析。ここから卓で見返しても、閉じるとこの分析に戻る
     const id = showing;
-    try { return root.replaceChildren(await matchReport(id, { look: (seq) => go(id, seq), buttons: [el('button.main', { onclick: () => { showing = null; again(); } }, '記録の一覧に戻る')] })); } catch (e) { showing = null; fail(e); }
+    try { return root.replaceChildren(await matchReport(id, { look: (seq, at) => go(id, seq, false, at), buttons: [el('button.main', { onclick: () => { showing = null; again(); } }, '記録の一覧に戻る')] })); } catch (e) { showing = null; fail(e); }
   }
   root.replaceChildren(el('h1', null, '対戦の記録'),
     el('p', null, 'ハンドを選ぶと、卓の上で 1 手ずつ見返せます。止めた場面から、そのまま打ち直すこともできます。'),
