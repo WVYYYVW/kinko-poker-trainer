@@ -17,6 +17,8 @@
 
 今の版には開発元の署名がないため、初回だけ OS の警告が出ます。Windows 版は署名の準備を進めています ([Code signing policy](#code-signing-policy))。
 
+0.1.5 からは、左の「アプリの更新」で新しい版を確かめ、そのまま入れ替えられます。記録と設定は残ります。変わったことは [CHANGELOG.md](CHANGELOG.md) にあります。
+
 オンラインポーカーのプレイ中に使うことは、多くのサイトで禁止されています。学習用に使ってください。
 
 ## できること
@@ -26,8 +28,9 @@
 - **リングゲーム、S&G、MTT** を、プリフロップからリバーまで打てます。リンプも、好きな額のベットやレイズもできます。
 - **採点と理由**: 判断ごとに、失った価値、正解、なぜそうなるか、次はどう打つかを出します。理由の文は数値で確かめたことだけから作り、1 つに絞れない時は「絞れない」と書きます。採点は、操作のたびに見るか、ハンドの最後にまとめて見るかを選べます。
 - **相手の強さ**: 初心者・初級者・中級者・上級者・プロ・均衡どおりから選べます。約 2,160 万ハンドの公開記録から数えた、実際の打ち方の傾向をもとにしています。
-- **実践モード**: 採点を見ずに決着まで打ち、最後に S〜C の評価、次に直すこと、全ハンドの振り返りを見ます。
+- **実践モード**: 採点を見ずに決着まで打ち、最後に S〜E の評価、次に直すこと、全ハンドの振り返りを見ます。
 - **記録と巻き戻し**: 1 手ずつ見返し、好きな場面から打ち直せます。
+- **自分のテンポ**: 動きの速さのほか、ハンドが終わったら自動で次へ進むまでの秒数を選べます。
 - **対戦形式の保存**: 短期決戦のトーナメントや深いスタックのリングなどのプリセットがあり、自分の設定にも名前を付けて保存できます。
 
 ### 卓でも、ログでも
@@ -72,7 +75,7 @@ Free code signing provided by [SignPath.io](https://about.signpath.io), certific
 
 This program will not transfer any information to other networked systems unless specifically requested by the user or the person installing or operating it.
 
-対戦の記録と設定は、使っている PC の中だけに保存します。「コピーして Claude を開く」を押した時だけ、ブラウザーで claude.ai を開きます。局面のデータはクリップボードに入るだけで、貼り付けて送るまで外には出ません。画面の表示には OS の WebView (Windows では Microsoft Edge WebView2) を使います。Windows に WebView2 がない時は、インストーラーが Microsoft から取り寄せます ([Microsoft のプライバシーに関する声明](https://privacy.microsoft.com/ja-jp/privacystatement))。
+対戦の記録と設定は、使っている PC の中だけに保存します。「アプリの更新」で確認や更新を頼んだ時は、GitHub のリリースのページにつなぎます。記録や設定は送りません。開いた時の自動の確認は、自分で入れた時だけ動きます。「コピーして Claude を開く」を押した時だけ、ブラウザーで claude.ai を開きます。局面のデータはクリップボードに入るだけで、貼り付けて送るまで外には出ません。画面の表示には OS の WebView (Windows では Microsoft Edge WebView2) を使います。Windows に WebView2 がない時は、インストーラーが Microsoft から取り寄せます ([Microsoft のプライバシーに関する声明](https://privacy.microsoft.com/ja-jp/privacystatement))。
 
 ## 消し方
 

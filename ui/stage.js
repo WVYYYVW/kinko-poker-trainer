@@ -1,7 +1,7 @@
 /* 卓の表示と動き。1200×700 の座標で組み、窓の大きさに合わせて全体を拡大・縮小する。
    要素は作り直さずに使い回すので、チップやカードの動きがコマをまたいで途切れない。 */
 import { el, num, pct, high, SEATS, ACTION } from './common.js';
-import { TIME, WATCH } from './replay.js';
+import { TIME, WATCH, oddsAt } from './replay.js';
 
 const W = 1200, H = 700;
 /** 席の中心 (x, y) と、ベットを置く場所 (bx, by)。0 番が自分で、時計回り */
@@ -57,7 +57,7 @@ export class Stage {
     this.pot = el('div.potbox', null, el('div.pile'), el('div.amount', null, el('small', null, 'ポット'), el('b')));
     this.board = el('div.boardrow', null, [0, 1, 2, 3, 4].map((i) => el('div.slot', { style: `left:${boardX(i)}px;top:${BOARD.y}px` })));
     this.plaque = el('div.plaque');
-    this.odds = el('div.odds', null, el('span'), el('div.meter', null, el('i')), el('span'));
+    this.odds = el('div.odds');
     this.fx = el('div.fx');
     this.people = el('div.people');
     this.node = el('div.stage', null, el('div.cloth'), this.board, this.pot, this.plaque, this.odds, this.people, this.fx);
@@ -208,7 +208,7 @@ export class Stage {
       const lost = over && f.open && !f.winners.includes(x.pos);
       [...o.hole.children].forEach((c) => { c.classList.toggle('up', !!up); c.classList.toggle('lose', lost); c.classList.remove('key'); });
       const m = f.open && !s.folded && x.made.find((q) => q.board === f.board);
-      o.role.textContent = m && !x.hero ? m.name : '';
+      if (!hush) o.role.textContent = m && !x.hero ? m.name : '';
     }
     while (this.cards.length > f.board) this.cards.pop().remove();
     while (this.cards.length < f.board) {
@@ -237,17 +237,25 @@ export class Stage {
     this.share(f);
   }
 
-  /** 全額が入った後の勝率。ボードが開くたびに動く */
+  /** 全額が入った後の、それぞれの勝つ割合。ボードが開くたびに動き、結果が出るまで残す */
   share(f) {
-    const o = f.open && f.type !== 'win' && this.view.odds.find((x) => x.board === f.board);
+    const o = f.open && oddsAt(this.view, f.board);
     this.odds.classList.toggle('on', !!o);
     if (!o) return;
-    const seat = (p) => this.view.seats.find((x) => x.pos === p);
+    const seat = (p) => this.view.seats.find((x) => x.pos === p), name = (p) => (seat(p).hero ? 'あなた' : seat(p).name);
     // 自分がいれば左に置く
-    const [l, r, s] = seat(o.pos[1]).hero ? [o.pos[1], o.pos[0], 1 - o.share] : [o.pos[0], o.pos[1], o.share];
-    this.odds.children[0].textContent = `${seat(l).hero ? 'あなた' : seat(l).name} ${pct(s, 0)}`;
-    this.odds.children[2].textContent = `${pct(1 - s, 0)} ${seat(r).hero ? 'あなた' : seat(r).name}`;
-    this.odds.querySelector('i').style.width = s * 100 + '%';
+    const list = o.pos.map((p, i) => [p, o.share[i]]).sort((a, b) => !!seat(b[0]).hero - !!seat(a[0]).hero), key = list.map((x) => x[0]).join(), many = list.length > 2;
+    if (this.odds.dataset.key !== key) {
+      const meter = () => el('div.meter', null, el('i'));
+      this.odds.dataset.key = key;
+      this.odds.classList.toggle('many', many);
+      this.odds.replaceChildren(...(many ? list.map(() => el('div', null, el('span'), meter())) : [el('span'), meter(), el('span')]));
+    }
+    const texts = this.odds.querySelectorAll('span'), bars = this.odds.querySelectorAll('i');
+    list.forEach(([p, x], i) => {
+      texts[i].textContent = i && !many ? `${pct(1 - list[0][1], 0)} ${name(p)}` : `${name(p)} ${pct(x, 0)}`;
+      if (bars[i]) bars[i].style.width = x * 100 + '%';
+    });
   }
 
   // ---- 再生

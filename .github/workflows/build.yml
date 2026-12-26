@@ -27,7 +27,18 @@ jobs:
     runs-on: ${{ matrix.os }}
     # SignPath の承認を待つ時間 (2 回、それぞれ 2 時間まで) を含む
     timeout-minutes: 330
+    env:
+      # アプリの更新に使う署名の鍵。作り方は docs/signing.md。なければ、更新用のファイルは作らない
+      TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+      TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ""
     steps:
+      - name: Check the update key
+        shell: bash
+        run: |
+          if [ -n "$TAURI_SIGNING_PRIVATE_KEY" ]; then exit 0; fi
+          # 公開する版に更新用のファイルがないと、前の版から更新できなくなる
+          if [ "$GITHUB_REF_TYPE" = tag ]; then echo "::error::TAURI_SIGNING_PRIVATE_KEY がありません"; exit 1; fi
+          echo "::warning::TAURI_SIGNING_PRIVATE_KEY がないため、更新用のファイルは作りません"
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -63,7 +74,11 @@ jobs:
             echo "::error::署名に必要な Secrets が足りません:$missing"
             exit 1
           fi
-          npx --yes @tauri-apps/cli@2 build --target universal-apple-darwin --bundles dmg
+          if [ -n "$TAURI_SIGNING_PRIVATE_KEY" ]; then
+            npx --yes @tauri-apps/cli@2 build --target universal-apple-darwin --bundles app,dmg --config '{"bundle":{"createUpdaterArtifacts":true}}'
+          else
+            npx --yes @tauri-apps/cli@2 build --target universal-apple-darwin --bundles dmg
+          fi
 
       # 配る dmg の中のアプリを開いて、署名が壊れていないか確かめる。本番の署名なら Gatekeeper と公証も調べる
       - name: Check the macOS signature
@@ -153,8 +168,46 @@ jobs:
             if ($bad) { throw "$($file.Name) の署名が正しくありません" }
           }
 
+      # 更新用の署名は、ほかの署名が全部済んだファイルに付ける
+      - name: Collect the files
+        shell: bash
+        run: |
+          version=$(node -p "require('./src-tauri/tauri.conf.json').version")
+          mkdir out
+          cp ${{ matrix.output }} out/
+          if [ -n "$TAURI_SIGNING_PRIVATE_KEY" ]; then
+            if [ "$RUNNER_OS" = macOS ]; then
+              from=target/universal-apple-darwin/release/bundle/macos/KINKO.app.tar.gz
+              cp "$from" "out/KINKO_${version}_universal.app.tar.gz"
+              cp "$from.sig" "out/KINKO_${version}_universal.app.tar.gz.sig"
+            else
+              npx --yes @tauri-apps/cli@2 signer sign --app-version "$version" out/*-setup.exe
+            fi
+          fi
+          ls -l out
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.name }}
-          path: ${{ matrix.output }}
+          path: out/*
+          if-no-files-found: error
+
+  # アプリが読む latest.json を作る。その前に、アプリに入れた公開鍵で署名を確かめる
+  update:
+    needs: app
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: KINKO-*
+          path: files
+          merge-multiple: true
+      - id: made
+        run: |
+          if ls files/*.sig > /dev/null 2>&1; then node scripts/latest.mjs make files; echo "ready=true" >> "$GITHUB_OUTPUT"; else echo "更新用のファイルはありません"; fi
+      - if: steps.made.outputs.ready == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: KINKO-update
+          path: files/latest.json
           if-no-files-found: error

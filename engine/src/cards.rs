@@ -187,27 +187,51 @@ pub fn describe(hole: [Card; 2], board: &[Card]) -> String {
 
 /// 残りのボードをすべて調べた、a の b に対する勝率 (引き分けは半分)
 pub fn share(board: &[Card], a: [Card; 2], b: [Card; 2]) -> f32 {
+    win_shares(board, &[a, b])[0]
+}
+
+/// 残りのボードをすべて調べた、それぞれが一番強い手になる割合。引き分けは人数で分ける (6 人まで)
+pub fn win_shares(board: &[Card], hands: &[[Card; 2]]) -> Vec<f32> {
     use rayon::prelude::*;
+    const ONE: u64 = 60; // 1〜6 のどれでも割り切れる
     let mask = |c: &[Card]| c.iter().fold(0u64, |m, &x| m | 1 << x);
-    let (bd, x, y) = (mask(board), mask(&a), mask(&b));
-    let free: Vec<u64> = (0..52).map(|c| 1u64 << c).filter(|c| (bd | x | y) & c == 0).collect();
-    fn go(free: &[u64], need: usize, bd: u64, x: u64, y: u64) -> (u64, u64) {
+    let bd = mask(board);
+    let held: Vec<u64> = hands.iter().map(|h| mask(h)).collect();
+    let used = held.iter().fold(bd, |m, h| m | h);
+    let free: Vec<u64> = (0..52).map(|c| 1u64 << c).filter(|c| used & c == 0).collect();
+    fn go(free: &[u64], need: usize, bd: u64, held: &[u64], won: &mut [u64; 6]) {
         if need == 0 {
-            let (p, q) = (evaluate(bd | x), evaluate(bd | y));
-            return (if p > q { 2 } else { (p == q) as u64 }, 2);
+            let mut v = [0; 6];
+            for (v, h) in v.iter_mut().zip(held) {
+                *v = evaluate(bd | h);
+            }
+            let v = &v[..held.len()];
+            let best = v.iter().copied().max().unwrap_or(0);
+            let each = ONE / v.iter().filter(|x| **x == best).count().max(1) as u64;
+            for (w, x) in won.iter_mut().zip(v) {
+                *w += if *x == best { each } else { 0 };
+            }
+            return;
         }
-        (0..free.len()).fold((0, 0), |t, i| {
-            let r = go(&free[i + 1..], need - 1, bd | free[i], x, y);
-            (t.0 + r.0, t.1 + r.1)
-        })
+        for i in 0..free.len() {
+            go(&free[i + 1..], need - 1, bd | free[i], held, won);
+        }
     }
     let need = 5 - board.len().min(5);
-    let (w, t) = if need < 2 {
-        go(&free, need, bd, x, y)
+    let won = if need < 2 {
+        let mut w = [0; 6];
+        go(&free, need, bd, &held, &mut w);
+        w
     } else {
-        (0..free.len()).into_par_iter().map(|i| go(&free[i + 1..], need - 1, bd | free[i], x, y)).reduce(|| (0, 0), |a, b| (a.0 + b.0, a.1 + b.1))
+        let part = |i: usize| {
+            let mut w = [0; 6];
+            go(&free[i + 1..], need - 1, bd | free[i], &held, &mut w);
+            w
+        };
+        (0..free.len()).into_par_iter().map(part).reduce(|| [0; 6], |a, b| std::array::from_fn(|i| a[i] + b[i]))
     };
-    w as f32 / t.max(1) as f32
+    let all = won.iter().sum::<u64>().max(1) as f64;
+    won[..held.len()].iter().map(|w| (*w as f64 / all) as f32).collect()
 }
 
 /// 5〜7 枚の役の強さ。大きいほど強く、同値は引き分け。
@@ -373,5 +397,16 @@ mod tests {
         // フラッシュになる 9 枚のうち、2h と 3h は相手がフルハウスになるので 7 枚 / 44 枚
         assert!((share(&c("Ah7h2c3s"), two("KhQh"), two("AcAs")) - 7.0 / 44.0).abs() < 1e-6);
         assert_eq!(share(&c("Ah7h2c3s9d"), two("KhQh"), two("AcAs")), 0.0);
+        // 3 人以上でも、合計は 1 で、並べる順番によらない
+        let three = [two("AhAd"), two("KcKs"), two("7h6h")];
+        let e = win_shares(&[], &three);
+        assert!((e.iter().sum::<f32>() - 1.0).abs() < 1e-5 && e[0] > e[2] && e[2] > e[1], "{e:?}");
+        let r = win_shares(&[], &[three[2], three[0], three[1]]);
+        assert!((r[0] - e[2]).abs() < 1e-6 && (r[1] - e[0]).abs() < 1e-6);
+        // ターンまで開いた後は、残り 42 枚を数えれば分かる。7-6 は 9 と 4 の 8 枚、A-A は A の 2 枚で勝つ
+        let e = win_shares(&c("Kh8s5d2c"), &three);
+        assert!((e[2] - 8.0 / 42.0).abs() < 1e-6 && (e[0] - 2.0 / 42.0).abs() < 1e-6, "{e:?}");
+        // ボードが一番強い手なら、残っている全員で分ける
+        assert!(win_shares(&c("AsKsQsJsTs"), &[two("2c2d"), two("3c3d"), two("4c4d")]).iter().all(|x| (x - 1.0 / 3.0).abs() < 1e-6));
     }
 }

@@ -41,8 +41,10 @@ const says = (h) => ({ few: `まだ言えません (${NEED} 回以上で判定)`
 export const RANKS = [
   { id: 'S', max: 0.003, about: 'ほとんど損のない打ち方' },
   { id: 'A', max: 0.01, about: '小さな損はあるが、大きく崩れていない打ち方' },
-  { id: 'B', max: 0.03, about: '損の大きい判断が、ところどころにある打ち方' },
-  { id: 'C', max: Infinity, about: '損の大きい判断が目立つ打ち方' },
+  { id: 'B', max: 0.02, about: '損の大きい判断が、たまにある打ち方' },
+  { id: 'C', max: 0.04, about: '損の大きい判断が、ところどころにある打ち方' },
+  { id: 'D', max: 0.08, about: '損の大きい判断が目立つ打ち方' },
+  { id: 'E', max: Infinity, about: '多くの判断で、大きく損をしている打ち方' },
 ];
 /** これより少ない判断で付けた評価は「参考」とする。FEWEST に届かなければ、まだ評価したとは言わない */
 const ENOUGH = 30, FEWEST = 10;
@@ -106,7 +108,7 @@ export function prompt(a) {
   const s = ['# お願い', 'ポーカーの対戦 1 回を振り返る解説をお願いします。初心者にも分かる言葉で、次の順に書いてください。', '1. 一番損が大きかった判断について、なぜ損なのかを、下の数字を根拠に説明する', '2. 複数の判断に共通する考え違いがあれば、根拠になる判断の番号を挙げて指摘する。共通点が見えなければ「見えない」と書く', '3. 次の対戦で意識することを 1 つか 2 つに絞る',
     '', '# 守ってほしいこと', '- 下の数字にない事実 (相手の心理や手札など) を根拠にしない。推測は推測と書く。', '- 勝ち負けの結果から判断の良し悪しを決めない。評価は EV ロスで行う。', '- 「偶然で起こる範囲」「まだ言えない」とした項目を、癖として扱わない。', '- EV の差が計算誤差より小さい行動どうしに、優劣を付けない。',
     '', '# 対戦', `- 形式: ${kind(a.match).replace('　', ' ')}、オープンサイズ ${a.match.rules.open}BB、アンティ ${a.match.rules.ante}BB`, `- 結果: ${outcome(a)}`, `- 記録したハンド: ${a.real.length} (ほかに、明らかなフォールド ${a.skipped} 回を省略)`, `- 採点した判断: ${a.rows.length} 回、うち最善か良い ${a.good} 回`, `- EV ロスの合計 ${two(a.loss)}BB、1 判断の平均はポットの ${pct(a.ratio)}`,
-    ...(a.rank ? [`- 総合評価: ${a.rank.id} (S・A・B・C の 4 段階。EV ロスだけで決め、勝ち負けは含まない)${a.rank.few ? '。判断が少ないので参考' : ''}`] : []),
+    ...(a.rank ? [`- 総合評価: ${a.rank.id} (${RANKS.map((r) => r.id).join('・')} の ${RANKS.length} 段階。EV ロスだけで決め、勝ち負けは含まない)${a.rank.few ? '。判断が少ないので参考' : ''}`] : []),
     '', '# 場面ごとの EV ロス', '| 場面 | 判断数 | EV ロス合計 (BB) |', '|---|---|---|'];
   const by = {};
   for (const { r } of a.rows) (by[r.situation] ||= [0, 0], by[r.situation][0]++, by[r.situation][1] += r.loss);
@@ -167,7 +169,7 @@ function verdict(a) {
   const bet = a.loose.filter((q) => q.all), blind = a.loose.length > 0 && el('p', null, `先にコールした人がいるプリフロップの判断 ${a.loose.length} 回は、古い版で打ったため採点がなく、この評価に入っていません。${bet.length ? `そのうちハンド ${bet.map((q) => q.hand).join('、')} は、オールインの判断です。勝負を決めた判断が抜けているかもしれないので、下の振り返りで見直してください。` : ''}`);
   return el('div.panel.verdict', null, el('div.letter.' + (k.early ? 'early' : k.id), { 'aria-label': k.early ? `まだ評価できません。今のところ ${k.id}` : `総合評価 ${k.id}` }, k.id),
     el('div', null, el('h2', null, k.early ? `まだ評価できません (今のところ ${k.id})` : `${k.about}です`), el('p', null, withTerms(`1 回の判断で失った分は、平均でポットの ${pct(k.mean)} でした。`), k.early ? ` 採点した判断が ${a.rows.length} 回だけなので、${FEWEST} 回に届くまでは評価とは呼べません。` : k.few && el('span.dim', null, ` 判断が ${ENOUGH} 回に届くまでは、参考の評価です (今 ${a.rows.length} 回)。`)), blind, facts),
-    el('div.steps', null, RANKS.map((r) => el('div' + (r.id === k.id ? '.on' : ''), null, el('b', null, r.id), el('small', null, r.id === 'S' ? `${pct(r.max, 1)} 未満` : r.id === 'C' ? `${pct(RANKS[2].max, 1)} 以上` : `${pct(r.max, 1)} 未満`)))));
+    el('div.steps', null, RANKS.map((r) => el('div' + (r.id === k.id ? '.on' : ''), null, el('b', null, r.id), el('small', null, r.max < Infinity ? `${pct(r.max, 1)} 未満` : `${pct(RANKS.at(-2).max, 1)} 以上`)))));
 }
 /** 評価の決め方と、どれくらい動きうるか */
 function rankNote(a) {

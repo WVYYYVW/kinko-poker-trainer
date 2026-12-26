@@ -54,6 +54,17 @@ export function buildFrames(v) {
   return frames;
 }
 
+/** 全額が入って手札を開いた後、ボードが board 枚の時の、それぞれの勝つ割合。出さない場面なら null */
+export function oddsAt(v, board) {
+  const o = v.odds?.find((x) => x.board === board);
+  // 0.1.4 までの記録は 2 人だけで、1 人目の割合しかない
+  if (o) return { pos: o.pos, share: Array.isArray(o.share) ? o.share : [o.share, 1 - o.share] };
+  if (board !== 5 || v.board.length < 5 || !v.odds?.length) return null;
+  // 5 枚開いた後は、勝った人が 100% (引き分けなら人数で分ける)
+  const { pos } = v.odds[0], power = pos.map((p) => rank([...v.seats.find((x) => x.pos === p).cards, ...v.board])), best = Math.max(...power), n = power.filter((x) => x === best).length;
+  return { pos, share: power.map((x) => (x === best ? 1 / n : 0)) };
+}
+
 /** そのハンドで引かれたレーキ (場代)。全員のチップの減った分 */
 export const rakeOf = (v) => { const x = v.result ? v.seats.reduce((s, q) => s + q.start - q.stack, 0) : 0; return x > 0.02 ? x : 0; };
 

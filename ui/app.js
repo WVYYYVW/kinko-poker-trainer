@@ -7,10 +7,11 @@ import { initLessons, openLesson } from './lessons.js';
 import { initSolver, openSpot } from './solver.js';
 import { initTerms } from './terms.js';
 import { initHow } from './how.js';
+import { initUpdate, autoUpdate } from './update.js';
 
 /** 対戦と実践は、同じ画面を使う */
 const HOST = { play: 'play', real: 'play' };
-const pages = { today: initToday, play: (r) => openMode(r, 'play'), real: (r) => openMode(r, 'real'), lessons: initLessons, stats: initStats, records: initRecords, preflop: initPreflop, solver: initSolver, terms: initTerms, how: initHow };
+const pages = { today: initToday, play: (r) => openMode(r, 'play'), real: (r) => openMode(r, 'real'), lessons: initLessons, stats: initStats, records: initRecords, preflop: initPreflop, solver: initSolver, terms: initTerms, how: initHow, update: initUpdate };
 const shown = {};
 
 export function show(name) {
@@ -23,7 +24,7 @@ export function show(name) {
   }
   seen(host === 'play');
   // 成績や記録は、開くたびに最新にする
-  if (shown[name] && !['today', 'play', 'real', 'stats', 'lessons', 'records'].includes(name)) return;
+  if (shown[name] && !['today', 'play', 'real', 'stats', 'lessons', 'records', 'update'].includes(name)) return;
   shown[name] = true;
   document.getElementById(host).scrollTop = 0;
   return pages[name](document.getElementById(host));
@@ -34,3 +35,4 @@ document.addEventListener('review', async (e) => { await show(e.detail.mode || '
 document.addEventListener('lesson', (e) => { show('lessons'); openLesson(e.detail); });
 document.addEventListener('solver', async (e) => { const r = e.detail; show('solver'); openSpot(r); });
 show('today');
+autoUpdate();

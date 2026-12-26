@@ -10,7 +10,7 @@ cargo run --release -p kinko --features tauri/custom-protocol   # そのまま�
 cargo test --release -p kinko-engine --lib # エンジンのテスト (数分)
 ```
 
-GitHub の Actions で `build` を手動実行すると、macOS 用の dmg と Windows 用のインストーラーを作ります。署名の準備をしていない場合は、どちらも開発元の署名がなく、初回起動時に OS の警告が出ます ([準備のしかた](signing.md))。
+GitHub の Actions で `build` を手動実行すると、macOS 用の dmg と Windows 用のインストーラーを作ります。署名の準備をしていない場合は、どちらも開発元の署名がなく、初回起動時に OS の警告が出ます ([準備のしかた](signing.md))。版を公開する時の手順も、同じページにあります。
 
 ## 構成
 

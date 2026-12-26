@@ -62,6 +62,36 @@ let root, rules, view, busy = false, when = store.get('when', store.get('instant
 let motion = store.get('motion', matchMedia('(prefers-reduced-motion: reduce)').matches ? 'off' : 'normal');
 let shown = { hand: -1, n: 0, graded: 0 }, ui = null, playing = false, quiet = 0, drawer = store.get('drawer', when === 'each'), popped = false;
 
+/** ハンドが終わってから、自動で次へ進むまでの秒数。0 なら押すまで待つ */
+const PACES = [0, 2, 4, 8];
+let pace = PACES.includes(store.get('pace', 0)) ? store.get('pace', 0) : 0, timer = null, held = null;
+function hold(touched = false) {
+  if (!timer) return;
+  clearTimeout(timer.id);
+  timer = null;
+  if (touched) { held = view; if (ui && !root.hidden) render(); }
+}
+/** 自動で次へ進む時計を動かす。待つ間に分析などを触ったら、読んでいるとみてそのハンドでは止める */
+function arm() {
+  hold();
+  if (!pace || !ui || !view?.result || held === view || over() || look || quitting || busy || playing || root.hidden || document.hidden) return;
+  const v = view;
+  timer = { from: performance.now(), id: setTimeout(() => { timer = null; if (view === v && !look && !quitting && !root.hidden) call('play_next'); }, pace * 1000) };
+}
+function setPace(n) {
+  pace = n;
+  store.set('pace', n);
+  held = null;
+  arm();
+  if (ui && !root.hidden) render();
+}
+const paceBar = () => el('div.pace', { role: 'group', 'aria-label': '自動で次のハンドへ進む', title: 'ハンドが終わったら、この秒数で次へ進みます。待つ間に分析などを触ると、そのハンドでは止まります' },
+  el('span', null, pace && held === view ? '止めました' : '自動で次へ'), PACES.map((n) => el('button', { 'aria-pressed': String(n === pace), onclick: (e) => { e.target.blur(); setPace(n); } }, n ? `${n} 秒` : 'オフ')));
+const reading_now = (e) => { if (timer && !e.target.closest?.('.next, .pace, .looks, .units')) hold(true); };
+document.addEventListener('pointerdown', reading_now);
+document.addEventListener('wheel', reading_now, { passive: true });
+document.addEventListener('visibilitychange', () => { if (document.hidden) hold(); else arm(); });
+
 /** 金額の単位。チップの数は「BB の何倍か」に、今のレベルの 1BB のチップ数を掛けて出す */
 let unit = store.get('unit', 'bb');
 const chipBB = () => Math.max(1, rules.chip || 100) * (view?.scale || 1);
@@ -242,7 +272,7 @@ function setup() {
     stranded && el('div.panel.note.parked', null, el('span', null, `前回、ハンドの途中で閉じた${name}があります (${stranded.title || FORMAT[stranded.rules.format]}、ハンド ${stranded.live.view.hand_no})。`), el('span.row', null, el('button.main', { onclick: pickUp }, '続きから打つ'), el('button', { onclick: async () => { const m = stranded; stranded = null; await settleLive(m).catch(fail); setup(); } }, '記録に残して閉じる'))),
     ended && modeOf(ended.rules) === mode && el('div.panel.note.parked', null, el('span', null, ended.place && el('b', null, `${ended.place}　`), `対戦を終えました (${ended.played} ハンド)。${ended.mid ? '途中のハンドは「対戦の記録」から続きを打てます。' : ''}`), ended.played > 0 && el('button.main', { onclick: () => { ({ match, rules } = ended); ended = null; openReport(); } }, 'この対戦を振り返る')),
     el('div.panel.welcome', null, real
-      ? el('div', null, el('h2', null, '実践: 決着まで打って、最後に振り返る'), el('p', null, 'プレイ中は、採点・ヒント・巻き戻しを出しません。決着がつくと、S〜C の評価と、次に直すこと、全部のハンドの振り返りが出ます。'), el('p.dim', null, `おすすめは「${MATCHES[0].name}」。${MATCHES[0].about}。`))
+      ? el('div', null, el('h2', null, '実践: 決着まで打って、最後に振り返る'), el('p', null, 'プレイ中は、採点・ヒント・巻き戻しを出しません。決着がつくと、S〜E の評価と、次に直すこと、全部のハンドの振り返りが出ます。'), el('p.dim', null, `おすすめは「${MATCHES[0].name}」。${MATCHES[0].about}。`))
       : el('div', null, el('h2', null, store.get('welcomed', false) ? 'すぐに打つ' : 'はじめての方へ'),
         store.get('welcomed', false) ? el('p', null, '6 人のリングゲーム、100BB、いろいろな癖の相手と打ちます。') : el('ol', null,
           el('li', null, '配られた 2 枚を見て、表示されたボタンから行動を選びます。'),
@@ -299,6 +329,8 @@ function setup() {
         el('small', null, 'プレイ中も、画面の上で切り替えられます。決着まで見ずに打ちたい時は「実践」を使います')),
       el('label', null, el('span', null, '対戦画面の見た目'), el('select', { onchange: (e) => setLayout(e.target.value) }, el('option', { value: 'table', selected: layout === 'table' }, '卓 (カードとチップが動く)'), el('option', { value: 'log', selected: layout === 'log' }, 'ログ (これまでの行動を一覧で読む)')),
         el('small', null, 'プレイ中も、画面の上か V キーで切り替えられます')),
+      el('label', null, el('span', null, 'ハンドが終わったら'), el('select', { onchange: (e) => setPace(Number(e.target.value)) }, PACES.map((n) => el('option', { value: n, selected: n === pace }, n ? `${n} 秒たったら自動で次へ進む` : '「次のハンド」を押すまで待つ'))),
+        el('small', null, '待つ間に分析などを触ると、そのハンドでは止まります。ハンドが終わった時にも変えられます')),
       el('div.volume', null, el('b', null, '音'), sliders(), el('small', null, 'プレイ中も、画面の上の「音」で変えられます')),
       el('label.check', null, el('input', { type: 'checkbox', checked: rules.skip_easy, onchange: (e) => { rules.skip_easy = e.target.checked; } }), '明らかなフォールドは自動で飛ばす'),
       timing() !== 'hand' && el('label.check', null, el('input', { type: 'checkbox', checked: auto, onchange: (e) => { auto = e.target.checked; } }), real ? 'プリフロップで降りたら、残りを見ずに次のハンドへ進む' : 'プリフロップで正しく降りたら、残りを見ずに次のハンドへ進む')),
@@ -466,7 +498,7 @@ document.addEventListener('pointerdown', (e) => {
   if (box && !box.contains(e.target)) { box.open = false; box.firstChild.blur(); }
 });
 /** 別の画面を開いている間は、BGM を止める */
-export const seen = (on) => { if (ui) sound.music(on); };
+export const seen = (on) => { if (ui) sound.music(on); if (on) queueMicrotask(arm); else hold(); };
 function attach(u) {
   ui = u;
   root.replaceChildren(ui.top, ui.floor, ui.film);
@@ -474,6 +506,7 @@ function attach(u) {
   root.classList.add('arena');
 }
 function leave() {
+  hold();
   sound.music(false);
   sound.hush();
   clearTimeout(look?.later);
@@ -529,6 +562,7 @@ async function update(v) {
   if (v.decision) { sound.play('turn'); jot(v); }
   // まとめて見る設定では、ハンドが終わった時に分析欄を開いて全部の判断を並べる
   if (timing() === 'hand' && v.result && v.records.length && !drawer) drawer = popped = true;
+  arm();
   render();
 }
 
@@ -562,6 +596,7 @@ function flash(e) {
 
 async function call(cmd, args) {
   if (busy) return;
+  hold();
   busy = true;
   hint = null; open = null;
   const mine = ui;
@@ -873,8 +908,9 @@ function pad() {
     r.why && el('p.decided', null, `${name(r.winner)}の勝ち。同じ役ですが、${r.why}です。`),
     view.records.length > 0 && open_now() && el('div.grades', null, worst(view.records).map((i) => el('button.' + view.records[i].grade, { onclick: () => { open = i; toggle(true); } }, el('small', null, STREET[view.records[i].street]), GRADE[view.records[i].grade]))),
     mode === 'real' && over() && !view.finished && el('div.ask', null, el('span', null, `${played} ハンド打ち終わりました。`)),
+    !over() && paceBar(),
     el('div.main', null, open_now() && el('button.go', { onclick: () => toggle() }, el('b', null, '分析'), el('kbd', null, 'E')),
-      !over() ? el('button.go.wide.next', { onclick: () => call('play_next') }, el('b', null, '次のハンド'), el('kbd', null, 'Space'))
+      !over() ? el('button.go.wide.next' + (timer ? '.counting' : ''), { style: timer ? `--pace:${pace}s;--spent:${Math.round(timer.from - performance.now())}ms` : '', onclick: () => call('play_next') }, el('b', null, '次のハンド'), el('kbd', null, 'Space'))
         : mode === 'real' || view.finished ? el('button.go.wide.next', { onclick: () => openReport() }, el('b', null, '全体の分析を見る'), el('kbd', null, 'Space'))
           : el('button.go.wide.next', { onclick: finish }, el('b', null, '対戦設定へ'), el('kbd', null, 'Space'))),
   ];
@@ -1029,6 +1065,7 @@ document.addEventListener('keydown', (e) => {
   if (!ui || root.hidden || e.ctrlKey || e.metaKey || e.altKey || (/^(INPUT|SELECT|TEXTAREA)$/.test(e.target.tagName) && !knob)) return;
   const k = e.key.toLowerCase();
   const space = k === ' ' || k === 'enter';
+  if (timer && !space && !/^([bvm]|shift|capslock)$/.test(k)) hold(true);
   const box = k === 'escape' && ui.top.querySelector('details.volume[open]');
   if (box) { box.open = false; return; }
   if (k === 'b') return setUnit(unit === 'chip' ? 'bb' : 'chip');

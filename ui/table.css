@@ -63,6 +63,7 @@ body.menu:has(#play.arena:not([hidden])) nav { display: flex; position: fixed; z
 .odds { left: 600px; top: 420px; transform: translate(-50%, -50%); width: 470px; display: flex; align-items: center; gap: 10px; font-weight: 700; opacity: 0; white-space: nowrap; }
 .odds.on { opacity: 1; }
 .odds .meter { flex: 1; height: 12px; border-radius: 6px; background: var(--fold); overflow: hidden; }
+.odds.many { width: 560px; gap: 16px; } .odds.many > div { flex: 1; min-width: 0; text-align: center; line-height: 1.3; }
 .odds .meter i { display: block; height: 100%; background: var(--bet); transition: width .35s ease-out; border-right: 2px solid var(--felt); }
 
 .people, .fx { inset: 0; }
@@ -128,6 +129,12 @@ body.menu:has(#play.arena:not([hidden])) nav { display: flex; position: fixed; z
 .pad .go { height: 68px; flex: 2; max-width: 168px; font-size: 19px; }
 .pad .go.wide { flex: 3; max-width: 240px; }
 .pad .go.next { background: var(--text); color: var(--bg); border-color: var(--text); }
+/* 自動で次へ進むまでの残り時間を、ボタンの下の線で見せる */
+.pad .go.counting { position: relative; overflow: hidden; }
+.pad .go.counting::after { content: ''; position: absolute; left: 0; right: 0; bottom: 0; height: 5px; background: var(--bg); opacity: .75; transform-origin: left; animation: pace var(--pace) linear var(--spent) both; }
+@keyframes pace { from { transform: scaleX(0); } to { transform: scaleX(1); } }
+.pace { display: flex; align-items: center; justify-content: flex-end; gap: 4px; font-size: 13px; } .pace span { color: var(--dim); margin-right: 5px; }
+.pace button { padding: 3px 9px; font-size: 13px; }
 .pad .go span { margin-left: 7px; font-size: 21px; }
 .pad .go.a-fold { background: var(--panel); }
 .pad .go.a-raise, .pad .go.a-allin, .pad .go.a-check, .pad .go.a-call, .pad .go.a-limp, .pad .size { color: #fff; border-color: transparent; } .pad .go.a-raise, .pad .size.a-raise { color: #1d1608; }

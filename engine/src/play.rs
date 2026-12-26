@@ -299,9 +299,9 @@ pub struct Made {
 #[derive(Clone, Debug, Serialize)]
 pub struct Odds {
     pub board: usize,
-    pub pos: [usize; 2],
-    /// pos[0] の勝率
-    pub share: f32,
+    /// 最後まで残った人と、それぞれが一番強い手になる割合
+    pub pos: Vec<usize>,
+    pub share: Vec<f32>,
 }
 
 /// 観察できた傾向。実際に判断した回数だけ数える
@@ -1704,7 +1704,7 @@ impl Session {
     /// 残りのボードを開いて、3 人以上 (または払った額の違う人どうし) で精算する
     fn runout_multi(&mut self) -> Result<(), String> {
         let h = self.hand.as_mut().unwrap();
-        h.board = h.deck.to_vec();
+        h.open_up((0..6).filter(|&s| !h.folded[s]).collect());
         // 誰も受けていない分は戻る
         let most = (0..6).max_by(|&a, &b| h.put[a].total_cmp(&h.put[b])).unwrap();
         let second = (0..6).filter(|&s| s != most).map(|s| h.put[s]).fold(0.0, f32::max);
@@ -1950,8 +1950,7 @@ impl Session {
     /// 残りのボードを開いて勝敗を決める
     fn runout(&mut self, a: usize, b: usize) -> Result<(), String> {
         let h = self.hand.as_mut().unwrap();
-        h.odds = [0, 3, 4].into_iter().filter(|n| *n >= h.board.len()).map(|n| Odds { board: n, pos: [a, b], share: share(&h.deck[..n], h.cards[a], h.cards[b]) }).collect();
-        h.board = h.deck.to_vec();
+        h.open_up(vec![a, b]);
         let bd = h.deck.iter().fold(0u64, |m, &c| m | 1 << c);
         let v = |s: usize| evaluate(bd | 1 << h.cards[s][0] | 1 << h.cards[s][1]);
         let (x, y) = (v(a), v(b));
@@ -2698,7 +2697,14 @@ impl Session {
 }
 
 impl Hand {
-    /// 席 p のプリフロップのレンジを、ボードと重ならない具体的なハンドに直す。実際のハンドが均衡レンジ外でも含める
+    /// 残りのボードを開く。その途中の、live の人それぞれの勝率も出しておく
+    fn open_up(&mut self, live: Vec<usize>) {
+        let hands: Vec<_> = live.iter().map(|&s| self.cards[s]).collect();
+        let from = self.board.len();
+        self.odds = [0, 3, 4].into_iter().filter(|n| *n >= from).map(|n| Odds { board: n, pos: live.clone(), share: win_shares(&self.deck[..n], &hands) }).collect();
+        self.board = self.deck.to_vec();
+    }
+
     /// フロップの前に、foes 全員に勝つ割合の見積もり。それまでの行動に合う手札とボードを無作為に引く
     fn share_against(&self, foes: &[usize]) -> Option<f32> {
         let own = self.cards[self.hero];
@@ -3152,48 +3158,49 @@ mod tests {
         assert_eq!(place_out(1, 8.0, &[20.0, 3.0, 0.0]), 3, "前から空いている席 (0) は数えない");
     }
 
+    /// 総合評価 (S〜E) の境目を決めるための測定。強さの段階 TIER の打ち方で自分の席を打たせ、判断ごとの損 (ポット比) を出す。
+    /// 同じ場面で、均衡・各段階・4 回に 1 回でたらめ・いつもでたらめ、の打ち方がそれぞれ何を選び、どれだけ失うかを並べる (運によるぶれを減らす)
     #[test]
     #[ignore]
     fn print_scores() {
-        let p = |id: &str| PERSONAS.iter().find(|p| p.id == id).unwrap().traits;
-        let mut styles: Vec<(String, Traits, f32)> = vec![("均衡どおり".into(), Default::default(), 0.0)];
-        styles.extend([0.05, 0.1, 0.25, 0.5].map(|x| (format!("{:.0}% はでたらめ", x * 100.0), Default::default(), x)));
-        styles.extend(PERSONAS.iter().filter(|q| !p(q.id).is_neutral()).map(|q| (q.kind.to_string(), q.traits, 0.0)));
-        let only = std::env::var("STYLE").ok().and_then(|s| s.parse::<usize>().ok());
-        for (i, (name, t, wild)) in styles.iter().enumerate() {
-            if only.is_some_and(|o| o != i % 3) {
-                continue;
-            }
-            let mut s = Session::new(Rules { target: 1.0, ..rules(Format::Ring) }, 40 + i as u64).unwrap();
-            s.time_scale = 0.05;
-            let mut rng = Rng::new(i as u64);
-            let mut all: Vec<f32> = vec![];
-            while all.len() < 120 {
+        let env = |k: &str, d: &str| std::env::var(k).unwrap_or(d.into());
+        let (tier, form, secs) = (env("TIER", "theory"), env("FORM", "ring"), env("SECS", "50").parse().unwrap());
+        // 実践の初めの設定 (短期決戦トーナメント) と、100BB のリング
+        let short = Rules { stack: 40.0, ante: 1.0, bb_ante: true, open: 1.0, raise: 2.5, entrants: 12, seats: 4, ..rules(Format::Mtt) };
+        let r = Rules { target: 1.0, opponent: levels::ANY.into(), multiway: true, skip_easy: true, ..if form == "ring" { rules(Format::Ring) } else { short } };
+        let mut rows: Vec<Vec<String>> = vec![vec![]; levels::tiers().len() + 3];
+        let (begin, mut seed) = (Instant::now(), env("SEED", "1").parse::<u64>().unwrap());
+        while begin.elapsed().as_secs() < secs {
+            let mut s = Session::new(r.clone(), seed).unwrap();
+            s.time_scale = 0.1;
+            let mut rng = Rng::new(seed + 900);
+            seed += 1000;
+            let me = levels::draw(&tier, rng.f()).map_or(Traits::default(), |p| p.traits);
+            for _ in 0..12 {
+                if s.place.is_some() || begin.elapsed().as_secs() >= secs {
+                    break;
+                }
                 let mut v = s.next_hand().unwrap();
                 while v.decision.is_some() {
-                    let h = s.hand.as_ref().unwrap();
-                    let own = h.cards[h.hero];
-                    let (mut f, moves, pre, strength): (Vec<f32>, Vec<Move>, bool, f32) = match h.turn.as_ref().unwrap() {
-                        Turn::Pre(c) => {
-                            let (c, k) = (&h.pre.charts[*c], class_of(own[0], own[1]));
-                            ((0..c.actions.len()).map(|a| c.freq[a * 169 + k]).collect(), c.actions.iter().map(|a| kind_of(a)).collect(), true, class_rank(k))
-                        }
-                        Turn::Post(n) => {
-                            let me = find_hand(n, own).unwrap();
-                            (me.strategy.clone(), n.actions.iter().map(|a| kind_of(label(a).0)).collect(), false, me.strength)
-                        }
-                        Turn::Multi(_) => unreachable!(),
-                    };
-                    let scene = if pre { Setting::pre("rfi", 0, 6, false, 0.0) } else { Setting::post(1, 0.0, Default::default(), false) };
-                    bend(t, &scene, &moves, &mut f, Sight { rank: strength, feel: strength });
-                    let a = if rng.f() < *wild { rng.below(f.len()) } else { rng.pick(&f) };
-                    v = s.act(a).unwrap();
-                    let r = v.records.last().unwrap();
-                    all.push(r.loss / r.pot.max(1.0));
+                    let (f, had) = (as_habit(&s, &me), v.records.len());
+                    let mut each = vec![as_habit(&s, &Traits::default())];
+                    each.extend(levels::tiers().iter().map(|t| as_habit(&s, &levels::draw(&t.id, rng.f()).unwrap().traits)));
+                    let flat = vec![1.0 / f.len() as f32; f.len()];
+                    each.push(each[0].iter().zip(&flat).map(|(a, b)| a * 0.75 + b * 0.25).collect());
+                    each.push(flat);
+                    v = s.act(rng.pick(&f)).unwrap();
+                    let Some(r) = v.records.get(had).filter(|r| r.choices.len() == f.len()) else { continue };
+                    let top = r.choices.iter().map(|c| c.ev).fold(f32::MIN, f32::max);
+                    for (row, f) in rows.iter_mut().zip(&each) {
+                        let c = &r.choices[rng.pick(f)];
+                        let x = ((top - c.ev) / r.pot.max(1.0)).min(1.0);
+                        // 誤差の中の差は数えない。小さくもない差は「保留」で、評価に入らない
+                        row.push(if c.freq < explain::MIXED && top - c.ev >= r.facts.margin { format!("{x:.4}") } else if x < 0.02 { "0".into() } else { "-".into() });
+                    }
                 }
             }
-            println!("SCORE {name}: {}", all.iter().map(|x| format!("{x:.4}")).collect::<Vec<_>>().join(" "));
         }
+        println!("SCORE {tier} {form} {}", rows.iter().map(|x| x.join(",")).collect::<Vec<_>>().join(" "));
     }
 
     /// 自分の席が、癖 t どおりに打つ時の行動
@@ -3955,7 +3962,7 @@ mod tests {
     #[test]
     fn tiny_stacks_follow_the_rules() {
         use rayon::prelude::*;
-        let seen: Vec<[usize; 3]> = (0..320u64)
+        let seen: Vec<[usize; 4]> = (0..320u64)
             .into_par_iter()
             .map(|seed| {
                 let opponent = ["novice", "upper", "mixed", "theory"][seed as usize % 4];
@@ -3975,6 +3982,7 @@ mod tests {
                     v = s.act(rng.below(d.actions.len())).unwrap();
                 }
                 assert!((total(&s) - before).abs() < before * 1e-3, "{before} -> {} {:?}", total(&s), v.log);
+                let crowd = odds_are_complete(&v).is_some_and(|x| x.0 > 2);
                 let h = s.hand.as_ref().unwrap();
                 let (mut put, mut out): ([f32; 6], [bool; 6]) = (std::array::from_fn(|x| h.cfg.blind(x).min(h.begin[x])), std::array::from_fn(|x| x < h.cfg.first_seat()));
                 let (short, mut opened) = (put[5] < 1.0 - 1e-4 || h.begin[5] <= 1.0, false);
@@ -4000,12 +4008,38 @@ mod tests {
                     // 全額を出した人が残っているのに、見せ合わずに終わることはない
                     assert!(h.result.as_ref().is_some_and(|r| !r.showdown), "{:?}", h.log);
                 }
-                [(short && opened) as usize, (short && !opened && live.len() > 1) as usize, (top <= 1.0 && opened) as usize]
+                [(short && opened) as usize, (short && !opened && live.len() > 1) as usize, (top <= 1.0 && opened) as usize, crowd as usize]
             })
             .collect();
-        let n = seen.iter().fold([0; 3], |a, b| [a[0] + b[0], a[1] + b[1], a[2] + b[2]]);
-        println!("BB が全額で誰かが参加 {}、SB との見せ合い {}、1BB 以下の参加だけ {}", n[0], n[1], n[2]);
+        let n: [usize; 4] = std::array::from_fn(|i| seen.iter().map(|x| x[i]).sum());
+        println!("BB が全額で誰かが参加 {}、SB との見せ合い {}、1BB 以下の参加だけ {}、3 人以上の勝率 {}", n[0], n[1], n[2], n[3]);
         assert!(n.iter().all(|x| *x > 0), "{n:?}");
+    }
+
+    /// 残りのボードを開く時は、残っている全員の勝率が、開く枚数ごとにそろう。戻り値は (人数, 出した段の数)
+    fn odds_are_complete(v: &View) -> Option<(usize, usize)> {
+        let r = v.result.as_ref()?;
+        let live: Vec<usize> = v.seats.iter().filter(|x| !x.folded).map(|x| x.pos).collect();
+        if !r.showdown {
+            assert!(v.odds.is_empty());
+            return None;
+        }
+        // 最後の行動の時に開いていたカードの数。5 枚とも開いた後なら、勝率を出す場面はない
+        let last = v.log.iter().rev().find(|e| e.street != "end").map_or("preflop", |e| e.street);
+        if last == "river" || v.odds.is_empty() {
+            assert!(v.odds.is_empty() && last == "river", "{:?}", v.log);
+            return None;
+        }
+        for o in &v.odds {
+            assert!(o.pos.len() == o.share.len() && (o.share.iter().sum::<f32>() - 1.0).abs() < 1e-4 && [0, 3, 4].contains(&o.board));
+            let mut pos = o.pos.clone();
+            pos.sort();
+            let mut live = live.clone();
+            live.sort();
+            assert_eq!(pos, live);
+        }
+        assert!(v.odds.windows(2).all(|w| w[0].board < w[1].board) && v.odds.last().unwrap().board == 4);
+        Some((live.len(), v.odds.len()))
     }
 
     /// 先にコールした人に対する勝率の目安が、その人たちが実際に持っていた手への勝率と、平均でそろう
@@ -4325,6 +4359,7 @@ mod tests {
                         assert!(r.usual.is_empty() || own.is_some());
                     }
                 }
+                odds_are_complete(&v);
                 let end: Vec<&Event> = v.log.iter().filter(|e| e.street == "end").collect();
                 let won: f32 = end.iter().map(|e| e.amount).sum();
                 let after: f32 = v.seats.iter().map(|x| x.stack).sum();

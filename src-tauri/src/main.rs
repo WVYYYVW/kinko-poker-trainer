@@ -1,5 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod update;
+
 use kinko_engine::{
     cards::Card,
     explain::{self, BoardRow, Context, Explain, Group, Runout},
@@ -383,10 +385,13 @@ fn open_claude(app: tauri::AppHandle) -> Res<()> {
 fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(App::default())
+        .manage(update::Updates::default())
         .invoke_handler(tauri::generate_handler![
             play_new, play_next, play_act, play_raise, play_progress, play_explain, play_rewind, play_save, play_resume, preflop_solve, solver_estimate, solver_start, solver_stop, solver_status, solver_query,
-            solver_explain, solver_runouts, solver_exploit, report_start, report_status, report_stop, save_backup, open_claude, personas, tiers, lesson_quiz
+            solver_explain, solver_runouts, solver_exploit, report_start, report_status, report_stop, save_backup, open_claude, personas, tiers, lesson_quiz,
+            update::update_check, update::update_progress, update::update_install, update::open_releases
         ])
         .run(tauri::generate_context!())
         .expect("アプリを起動できませんでした");

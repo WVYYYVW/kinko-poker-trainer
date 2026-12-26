@@ -4,7 +4,7 @@
    時間はいつも「左から右、上から下」に進み、1 行が「前の自分の番の後に起きたことと、それへの自分の答え」になる。
    済んだハンドは同じ列のまま 1 行に畳むので、列を縦に読むと、その相手がこれまでに何をしてきたかが分かる。 */
 import { el, num, two, pct, high, cardText, STREET, ACTION, GRADE } from './common.js';
-import { TIME, WATCH, judged, loosed, whyLoose } from './replay.js';
+import { TIME, WATCH, oddsAt, judged, loosed, whyLoose } from './replay.js';
 import { card } from './stage.js';
 
 const CARDS = { preflop: 0, flop: 3, turn: 4, river: 5 };
@@ -276,13 +276,13 @@ export class LogView {
       }
       if (!lines.length) lines.push({ cols: seats.map(() => null), pot: '' });
       // 全額が入った後は、カードが開くたびの勝率を並べる
-      const odds = (open || (whole && v.result?.showdown)) && CARDS[s] >= CARDS[lastStreet] && v.odds?.find((o) => o.board === CARDS[s]);
+      const odds = (open || (whole && v.result?.showdown)) && CARDS[s] >= CARDS[lastStreet] && oddsAt(v, CARDS[s]);
       lines.forEach((l, k) => {
         const cells = seats.map((x, i) => (l.cursor === i ? cursor(x) : this.cell(l.cols[i], f, { marks: x.hero ? marks : null, pick, money })));
         cells[n - 1].classList.add('me');
         out.push(row((k ? '' : '.first') + (l.faded || !seen ? '.later' : ''), k ? '' : first, cells, l.pot === '' ? '' : money(l.pot)));
       });
-      if (odds) out.push(row('.oddsrow' + (seen ? '' : '.later'), [el('span.dim', null, '勝つ割合')], seats.map((x) => { const j = odds.pos.indexOf(x.pos), p = j < 0 ? null : j ? 1 - odds.share : odds.share; return el('div.c' + (x.hero ? '.me' : ''), null, p !== null && el('span.t', null, el('b', null, pct(p, 0))), p !== null && el('u', { style: `width:${p * 100}%` })); })));
+      if (odds) out.push(row('.oddsrow' + (seen ? '' : '.later'), [el('span.dim', null, '勝つ割合')], seats.map((x) => { const j = odds.pos.indexOf(x.pos), p = j < 0 ? null : odds.share[j]; return el('div.c' + (x.hero ? '.me' : ''), null, p !== null && el('span.t', null, el('b', null, pct(p, 0))), p !== null && el('u', { style: `width:${p * 100}%` })); })));
     }
     if (v.result && (over || (open && !over))) {
       const end = v.log.filter((e) => e.street === 'end'), folded = new Set(v.log.filter((e) => e.action === 'fold').map((e) => e.pos));

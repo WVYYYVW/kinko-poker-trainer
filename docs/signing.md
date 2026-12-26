@@ -67,3 +67,20 @@ GitHub の Variables に `SIGNPATH_ORGANIZATION_ID` がなければ、未署名�
 ### 版を公開する時
 
 `v` で始まるタグを push すると、SignPath に承認の依頼が 2 回届きます (アプリとインストーラー)。どちらも 2 時間以内に承認します。リリースの説明には、README の「Code signing policy」へのリンクを入れます。
+
+## アプリの更新に使う署名
+
+アプリの「アプリの更新」は、上の 2 つとは別の、このアプリ専用の鍵で署名したファイルだけを入れます。鍵は最初に 1 度だけ作ります。
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\update-key.ps1
+```
+
+- 秘密の鍵を `~\.kinko\update.key` に作り、GitHub の Secrets に `TAURI_SIGNING_PRIVATE_KEY` として登録します。公開鍵は `src-tauri/tauri.conf.json` に書きます。
+- 秘密の鍵は人に渡さず、別の場所にも控えを取ります。なくしたり作り直したりすると、それまでの版からはアプリの中で更新できなくなり、入れ直してもらうことになります。
+
+### 版を公開する時
+
+1. `src-tauri/tauri.conf.json`、`src-tauri/Cargo.toml`、`engine/Cargo.toml` の版の番号を上げ、`CHANGELOG.md` に同じ番号の見出しを足す。
+2. `v` で始まるタグを push する。`build` が、更新用のファイルと `latest.json` も作る。
+3. リリースに、dmg、`setup.exe`、`.app.tar.gz`、`latest.json` を全部付ける。`latest.json` がないと、アプリは新しい版を見つけられない。
