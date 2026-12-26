@@ -2,8 +2,8 @@
 //!
 //! 開いた人と最初に参加した 1 人だけの勝負に単純化し、フロップ以降の価値は
 //! 「勝率 + ポジションやハンドの強さ・打ちやすさによる補正」で見積もる。補正の式は、本アプリの
-//! ポストフロップ計算で 6 種類の局面 (各 10〜40 フロップ) を解いた結果に当てはめたもの。
-//! コールの後ろに人が残る時は、その人たちが参加・レイズしてくる割合も織り込む。
+//! ポストフロップ計算で代表的な局面を解いた結果に当てはめたもの (`Measured`)。
+//! コールやレイズの後ろに人が残る時は、その人たちが参加・レイズしてくる割合も織り込む。
 //! それでも結果は厳密解ではなく近似である。
 use crate::cards::*;
 use crate::icm::{utility, Icm};
@@ -202,6 +202,20 @@ pub struct Chart {
 pub struct Preflop {
     pub config: PreflopConfig,
     pub charts: Vec<Chart>,
+    /// 最初のレイズの後ろに残る人が、さらに上げてくる割合の見積もり
+    #[serde(skip)]
+    pub behind: Vec<Again>,
+}
+
+/// y が x の参加にレイズした時に、後ろに残る人の誰かがさらに上げてくる割合 (y の手の種類ごと) と、
+/// その時に降りずに続けることで取り返せる額 (BB)
+#[derive(Clone, Debug)]
+pub struct Again {
+    pub x: usize,
+    pub y: usize,
+    pub limp: bool,
+    pub rate: Vec<f32>,
+    pub back: Vec<f32>,
 }
 
 struct Tables {
@@ -248,19 +262,22 @@ pub fn probability(h: usize, j: usize) -> f32 {
 }
 
 /// 取り分の式の係数と、測った局面ごとの補正。
-/// 代表的な 22 の局面 (100BB のオープンにコール、3 ベット、4 ベット、リンプ、40BB と 20BB 前後、狭いレンジと広いレンジのオープン、BB が弱い手まで守る浅いスタック) で、フロップ 24 種類を最後まで解き、
-/// ハンドごとにポットの何割を取れたかを測った。その値に、下の `shares` の式を最小二乗で当てはめ、残った差を表にしてある。
-/// 並び: 係数 34 個、続けて局面ごとに [主導権の向き, 残りスタック÷ポット, 主導権を持つ側のレンジの強さ (無ければ 0), OOP の 169 個, IP の 169 個]
+/// 56 の局面 (100BB のオープンにコール、3 ベット、4 ベット、リンプ、40BB と 20BB 前後、狭いレンジと広いレンジのオープン、BB が弱い手まで守る浅いスタックの 31 と、アンティで広くなったレンジの 25) で、フロップ 24〜36 種類を最後まで解き、
+/// ハンドごとにポットの何割を取れたかを測った。選んだフロップによるぶれは、全フロップで数えた勝率などとの関係を使って補正した。その値に、下の `shares` の式を最小二乗で当てはめ、残った差を表にしてある。
+/// 並び: 係数 34 個、続けて局面ごとに [主導権の向き, 残りスタック÷ポット, 主導権を持つ側と受ける側のレンジの強さ (無ければ 0), OOP の 169 個, IP の 169 個]
 struct Measured {
     k: [f32; 34],
-    spots: Vec<([f32; 3], Vec<f32>, Vec<f32>)>,
+    spots: Vec<([f32; 4], Vec<f32>, Vec<f32>)>,
 }
+
+/// 表の先頭にある、どの設定でも使う局面の数。その後ろは、アンティがある時だけ加える局面
+const COMMON: usize = 31;
 
 fn measured() -> &'static Measured {
     static T: OnceLock<Measured> = OnceLock::new();
     T.get_or_init(|| {
         let v: Vec<f32> = include_bytes!("../data/share.bin").chunks_exact(4).map(|b| f32::from_le_bytes(b.try_into().unwrap())).collect();
-        let spots = v[34..].chunks_exact(3 + 2 * N).map(|c| ([c[0], c[1], c[2]], c[3..3 + N].to_vec(), c[3 + N..].to_vec())).collect();
+        let spots = v[34..].chunks_exact(4 + 2 * N).map(|c| ([c[0], c[1], c[2], c[3]], c[4..4 + N].to_vec(), c[4 + N..].to_vec())).collect();
         Measured { k: v[..34].try_into().unwrap(), spots }
     })
 }
@@ -280,20 +297,22 @@ fn traits(c: usize) -> [f32; 11] {
 
 /// ポットのうち h が j から取れる割合 [h*169+j]。0〜1 を外れる値は、ポットを超えて取る・失うことを表す。
 /// pos, init = h の側から見たポジションと主導権 (あれば 1、なければ -1、主導権はリンプなら 0)、spr = 残りスタック÷ポット
-/// strong = 主導権を持つ側のレンジの強さ (ランダムな手に対する勝率の平均)。分からなければ None
-fn shares(pos: f32, init: f32, spr: f32, strong: Option<f32>) -> Vec<f32> {
+/// strong = 主導権を持つ側と受ける側のレンジの強さ (ランダムな手に対する勝率の平均)。分からなければ None
+/// ante = アンティがあるか。あるとレンジがずっと広くなるので、その広さで測った局面も使う
+pub(crate) fn shares(pos: f32, init: f32, spr: f32, strong: Option<[f32; 2]>, ante: bool) -> Vec<f32> {
     let (t, Measured { k, spots }) = (tables(), measured());
     let (lo, hi) = t.strength.iter().fold((1.0f32, 0.0f32), |(a, b), &x| (a.min(x), b.max(x)));
     // 残りが浅いほど勝率どおりに分ける。deep は残りの深さによる変化
     let (depth, deep) = ((spr / 3.0).clamp(0.0, 1.0), (spr.clamp(1.0, 60.0) / 6.0).ln());
-    // 似た局面 (主導権の向きが同じで、残りの深さと、主導権を持つ側のレンジの強さが近いもの) の補正を混ぜる
+    // 似た局面 (主導権の向きが同じで、残りの深さと、両者のレンジの強さが近いもの) の補正を混ぜる。
+    // どこまでを近いとみなすかは、測った局面を 1 つずつ抜いて予測した時に一番よく当たる幅にした
     let mut own = [vec![0.0f32; N], vec![0.0f32; N]];
-    let near = |[_, d, q]: [f32; 3]| {
-        let r = strong.map_or(0.0, |s| if q > 0.0 { (q - s) / 0.03 } else { 0.0 });
-        (-0.5 * ((d / spr.max(0.1)).ln().powi(2) + r * r)).exp()
+    let near = |[_, d, q, c]: [f32; 4]| {
+        let gap = strong.filter(|_| q > 0.0).map_or(0.0, |[s, t]| ((q - s) / 0.015).powi(2) + ((c - t) / 0.02).powi(2));
+        (-0.5 * (((d / spr.max(0.1)).ln() / 0.6).powi(2) + gap)).exp()
     };
-    let same: Vec<_> = spots.iter().filter(|s| (s.0[0] - pos * init).abs() < 0.5).collect();
-    let total = 0.5 + same.iter().map(|s| near(s.0)).sum::<f32>();
+    let same: Vec<_> = spots[..if ante { spots.len() } else { COMMON.min(spots.len()) }].iter().filter(|s| (s.0[0] - pos * init).abs() < 0.5).collect();
+    let total = 0.05 + same.iter().map(|s| near(s.0)).sum::<f32>();
     for s in same {
         let w = near(s.0) / total * (spr / 1.7).clamp(0.0, 1.0);
         let (a, b) = if pos > 0.0 { (&s.2, &s.1) } else { (&s.1, &s.2) };
@@ -473,12 +492,96 @@ impl Behind {
     }
 }
 
+/// 3 ベットした人の後ろに残る人が、さらに上から 4 ベットしてくる時の見積もり
+struct Cold {
+    /// y の手ごとの、4 ベットされる確率と、その時の y の価値 (降りたと見た時との差)
+    rate: Vec<f32>,
+    own: Vec<f32>,
+    /// x から見た確率と、その時の x の価値
+    seen: f32,
+    x: f32,
+    /// 後ろの人が 4 ベットする手の割合
+    range: Vec<f32>,
+    /// 作り直すための値: [オープン, 3 ベット, 4 ベット, オールイン, 死に金], 後ろの人数
+    size: [f32; 5],
+    n: i32,
+    /// 勝率 e でオールインした時の y の価値を出すための値
+    config: Option<(PreflopConfig, usize)>,
+}
+
 struct Line {
     y: usize,
     jam: bool,
     limp: bool,
     spots: Vec<Spot>,
+    cold: Cold,
     behind: Option<Behind>,
+}
+
+/// 3 ベットの後ろに残る 1 人が、さらに上から 4 ベットしてくる割合 (AA〜QQ と AK で 2.6%。少しのブラフを足す)
+const COLD: f32 = 0.03;
+
+impl Cold {
+    /// 後ろの人の 4 ベットの幅から、y と x にとっての確率と価値を出す。fixed = 幅によらず決めた割合、three = y の 3 ベットの幅
+    fn apply(&mut self, y: usize, fixed: Option<f32>, three: &[f32]) {
+        let Some((c, x)) = &self.config else { return };
+        let (x, first, t) = (*x, c.first_seat(), tables());
+        let (bx, by) = (c.behind(x), c.behind(y));
+        let value = |ay: f32| {
+            let s: Vec<f32> = (first..6).map(|i| if i == x { bx } else if i == y { ay } else { c.behind(i) - c.blind(i) }).collect();
+            utility(c.icm.as_ref(), &s)[y - first]
+        };
+        let [open, raise, _, all, dead] = self.size;
+        // 降りた時の価値は、x にポットが渡るとみなす
+        let base = {
+            let s: Vec<f32> = (first..6).map(|i| if i == x { bx + c.dead() - c.blind(x) } else if i == y { by - c.blind(y) } else { c.behind(i) - c.blind(i) }).collect();
+            utility(c.icm.as_ref(), &s)[y - first]
+        };
+        let lose = value(by - raise);
+        let (mut sum, mut all_w) = (0.0, 1e-6);
+        for h in 0..N {
+            let (mut w, mut e) = (0.0, 0.0);
+            for j in 0..N {
+                let k = t.prob[h * N + j] * self.range[j];
+                w += k;
+                e += k * t.eq[h * N + j];
+            }
+            self.rate[h] = 1.0 - (1.0 - fixed.unwrap_or(w)).powi(self.n);
+            self.own[h] = value(by - all + e / w.max(1e-6) * (2.0 * all + dead + open)).max(lose) - base;
+            let m = three[h] * class_combos(h);
+            sum += m * self.rate[h];
+            all_w += m;
+        }
+        self.seen = fixed.map_or(sum / all_w, |_| self.rate[0]);
+    }
+
+    /// y の 3 ベットの幅と、4 ベットへの答え方に対して、得になる手だけが 4 ベットするとして幅を決め直す
+    fn learn(&mut self, three: &[f32], opened: f32, fold: Option<&[f32]>, jam: Option<&[f32]>, k: f32) {
+        let t = tables();
+        let [open, raise, four, all, dead] = self.size;
+        let up = dead + open;
+        // 最初の人も、AA〜QQ と AK なら続ける。ほかに残っている人も、強い手なら割り込む
+        let trap = 1.0 - (1.0 - (0.026 / opened).min(0.5)) * (1.0 - COLD).powi(self.n - 1);
+        // チップが残る時は、弱い手は勝率どおりには取れない
+        let soft = if all > four + 0.01 { 0.5 } else { 0.0 };
+        for h in 0..N {
+            let (mut w, mut v) = (1e-6, 0.0);
+            for j in 0..N {
+                let p = t.prob[h * N + j] * three[j];
+                if p < 1e-7 {
+                    continue;
+                }
+                let e = t.eq[h * N + j];
+                let (f, g) = (fold.map_or(0.0, |f| f[j]), jam.map_or(0.0, |g| g[j]));
+                w += p;
+                v += p * (f * (up + raise) + (1.0 - f - g) * ((e - soft * (0.5 - e).max(0.0)) * (2.0 * four + up) - four) + g * (e * (2.0 * all + up) - all).max(-four));
+            }
+            let v = (1.0 - trap) * v / w - trap * 0.4 * four;
+            // 損得の境目では、少しずつ混ぜる
+            let want = (0.5 + v / (0.05 * four)).clamp(0.0, 1.0);
+            self.range[h] += (want - self.range[h]) * k;
+        }
+    }
 }
 
 impl Line {
@@ -517,7 +620,7 @@ impl Line {
                 let lose = [value(bx - s, by - s + pot - rake(pot))[0], value(bx - s + pot - rake(pot), by - s)[1]];
                 // 最後にレイズした側が主導権を持つ。リンプにコール (チェック) したポットには無い
                 let init = if limp && k == 0 { 0.0 } else if k % 2 == 0 { 1.0 } else { -1.0 };
-                let share = shares(pos, init, left / pot, None);
+                let share = shares(pos, init, left / pot, None, c.ante > 0.0);
                 let flip = (0..N * N).map(|i| share[i % N * N + i / N]).collect();
                 let m = Behind { share, flip, lose, win: win(pot), win3: win(pot + s - c.blind(5)), base };
                 let call = m.table(0.0, 0.0);
@@ -533,7 +636,17 @@ impl Line {
                 Spot { size: s, info: Info::new(if k + 1 == n { 2 } else { 3 }, ban), call, fold: [f[0] - base[0], f[1] - base[1]], remake }
             })
             .collect();
-        Line { y, jam, limp, spots, behind: rest }
+        // 3 ベットした y の後ろに残る人は数に入っていないので、4 ベットされる分を足す
+        let mut after = Cold { rate: vec![0.0; N], own: vec![0.0; N], seen: 0.0, x: value(bx - sizes[0], by)[0] - base[0], range: vec![0.0; N], size: [0.0; 5], n: 0, config: None };
+        if n >= 2 && y < 5 {
+            // はじめは AA〜QQ と AK (2.6%) に、少しのブラフを足した割合とみなす
+            [0, 1, 13, 14, 28].iter().for_each(|&j| after.range[j] = 1.0);
+            after.size = [sizes[0], sizes[1], sizes[2.min(n - 1)], sizes[n - 1], dead];
+            after.n = 5 - y as i32;
+            after.config = Some((c.clone(), x));
+            after.apply(y, Some(COLD), &[1.0; N]);
+        }
+        Line { y, jam, limp, spots, cold: after, behind: rest }
     }
 
     /// me (0=x, 1=y) の価値。opp は相手がここまで来る重み
@@ -545,7 +658,12 @@ impl Line {
             let m = mul(p, opp);
             let mut v = vec![m.iter().map(|m| m * self.spots[k].fold[me]).collect::<Vec<_>>(), mul(&self.spots[k].call[me], opp)];
             if na == 3 {
-                v.push(self.walk(k + 1, me, opp, t, rec));
+                let mut r = self.walk(k + 1, me, opp, t, rec);
+                if k == 0 {
+                    let c = &self.cold;
+                    r.iter_mut().zip(&m).zip(c.rate.iter().zip(&c.own)).for_each(|((r, m), (q, v))| *r = *r * (1.0 - q) + q * m * v);
+                }
+                v.push(r);
             }
             let ev = self.spots[k].info.update(&v, t);
             if let Some(r) = rec {
@@ -562,7 +680,9 @@ impl Line {
         add(&mut out, &mul(&s.call[me], &had(opp, s.info.a(1))), 1.0);
         if na == 3 {
             let r = had(opp, s.info.a(2));
-            add(&mut out, &self.walk(k + 1, me, &r, t, rec), 1.0);
+            let q = if k == 0 { self.cold.seen } else { 0.0 };
+            add(&mut out, &mul(p, &r), q * self.cold.x);
+            add(&mut out, &self.walk(k + 1, me, &r, t, rec), 1.0 - q);
         }
         out
     }
@@ -574,6 +694,7 @@ impl Line {
 
 struct Opener {
     x: usize,
+    ante: bool,
     /// 全員降りた時の価値
     steal: f32,
     info: Info,
@@ -602,7 +723,7 @@ impl Opener {
         if deep <= 25.0 && c.only.is_none() {
             kinds.push((deep, lines(None)));
         }
-        Opener { x, steal: all(x) - base, info: Info::new(kinds.len() + 1, None), kinds }
+        Opener { x, ante: c.ante > 0.0, steal: all(x) - base, info: Info::new(kinds.len() + 1, None), kinds }
     }
 
     fn values(&mut self, t: Option<f32>, rec: &mut Vec<Option<Record>>) -> Vec<Vec<f32>> {
@@ -634,8 +755,8 @@ impl Opener {
         out
     }
 
-    /// 取り分を、これまでの平均戦略での「主導権を持つ側のレンジの強さ」に合わせて作り直す
-    fn update_shares(&mut self) {
+    /// 取り分を、これまでの平均戦略での両者のレンジの強さに合わせて作り直す
+    fn update_shares(&mut self, ante: bool) {
         let mean = |r: &[f32]| {
             let (w, e) = r.iter().enumerate().fold((1e-6, 0.0), |(w, e), (h, f)| (w + f * class_combos(h), e + f * class_combos(h) * tables().strength[h]));
             e / w
@@ -648,8 +769,10 @@ impl Opener {
                 let mut raised = [open.to_vec(), vec![1.0; N]];
                 for k in 0..l.spots.len() {
                     let s = &mut l.spots[k];
+                    let a = s.info.norm(&s.info.sum);
                     if let Some(([pos, init, spr], b)) = &mut s.remake {
-                        b.share = shares(*pos, *init, *spr, Some(mean(&raised[k % 2])));
+                        let caller = had(&raised[1 - k % 2], &a[N..2 * N]);
+                        b.share = shares(*pos, *init, *spr, Some([mean(&raised[k % 2]), mean(&caller)]), ante);
                         b.flip = (0..N * N).map(|i| b.share[i % N * N + i / N]).collect();
                         if k == 0 && l.behind.is_some() {
                             l.behind = Some(b.clone());
@@ -658,7 +781,6 @@ impl Opener {
                         }
                     }
                     if s.info.na == 3 {
-                        let a = s.info.norm(&s.info.sum);
                         raised[1 - k % 2] = had(&raised[1 - k % 2], &a[2 * N..]);
                     }
                 }
@@ -666,9 +788,29 @@ impl Opener {
         }
     }
 
+    /// 3 ベットの後ろに残る人の 4 ベットを、これまでの平均戦略から見積もり直す
+    /// アンティのないゲームのオープンでは、決まった割合のままで公開値とよく合うので、変えない
+    fn update_cold(&mut self) {
+        let ante = self.ante;
+        let opens = self.info.norm(&self.info.sum);
+        for (i, (_, lines)) in self.kinds.iter_mut().enumerate() {
+            let open = &opens[(i + 1) * N..(i + 2) * N];
+            let opened = (0..N).map(|h| open[h] * class_combos(h)).sum::<f32>() / 1326.0;
+            lines.par_iter_mut().filter(|l| (ante || l.limp) && l.cold.n > 0 && l.spots[0].info.na == 3).for_each(|l| {
+                let a = l.spots[0].info.norm(&l.spots[0].info.sum);
+                let three = &a[2 * N..];
+                let b = l.spots.get(2).map(|s| (s.info.norm(&s.info.sum), s.info.na));
+                let (fold, jam) = (b.as_ref().map(|b| &b.0[..N]), b.as_ref().filter(|b| b.1 == 3).map(|b| &b.0[2 * N..]));
+                l.cold.learn(three, opened.max(0.01), fold, jam, 0.3);
+                l.cold.apply(l.y, None, three);
+            });
+        }
+    }
+
     /// コールの後ろに残る人の動きを、これまでの平均戦略から見積もり直す
     fn update_behind(&mut self) {
-        self.update_shares();
+        self.update_shares(self.ante);
+        self.update_cold();
         for (_, lines) in self.kinds.iter_mut() {
             let rate: Vec<(f32, f32)> = lines.iter().map(|l| (l.spots[0].info.rate(1), if l.spots[0].info.na == 3 { l.spots[0].info.rate(2) } else { 0.0 })).collect();
             lines.par_iter_mut().enumerate().for_each(|(i, l)| {
@@ -698,8 +840,12 @@ impl Opener {
     }
 
     /// 平均戦略で EV を計算し直して表にする
-    fn charts(mut self, c: &PreflopConfig) -> Vec<Chart> {
+    fn charts(mut self, c: &PreflopConfig) -> (Vec<Chart>, Vec<Again>) {
         self.update_behind();
+        let again = self.kinds.iter().flat_map(|k| &k.1).filter(|l| l.cold.n > 0).map(|l| {
+            let least = l.cold.own.iter().copied().fold(f32::MAX, f32::min);
+            Again { x: self.x, y: l.y, limp: l.limp, rate: l.cold.rate.clone(), back: l.cold.own.iter().map(|v| v - least).collect() }
+        }).collect();
         let avg = |i: &mut Info| i.cur = i.norm(&i.sum);
         avg(&mut self.info);
         self.kinds.iter_mut().flat_map(|k| &mut k.1).flat_map(|l| &mut l.spots).for_each(|s| avg(&mut s.info));
@@ -751,7 +897,7 @@ impl Opener {
                 }
             }
         }
-        out
+        (out, again)
     }
 }
 
@@ -789,15 +935,15 @@ pub fn solve_with(c: &PreflopConfig, seat: Option<usize>, iterations: u32, tick:
     // 後ろに残る人が多い席ほど重いので、その人数で重みを付ける
     let all: usize = seats.clone().map(|x| 5 - x).sum::<usize>() * iterations as usize;
     let (count, stopped) = (AtomicUsize::new(0), AtomicBool::new(false));
-    let charts = seats
+    let parts: Vec<_> = seats
         .into_par_iter()
-        .flat_map_iter(|x| {
+        .map(|x| {
             let mut o = Opener::new(c, x);
             for t in 1..=iterations {
                 o.iterate(t as f32);
                 if !tick((count.fetch_add(5 - x, Relaxed) + 5 - x) as f32 / all as f32) {
                     stopped.store(true, Relaxed);
-                    return vec![];
+                    return (vec![], vec![]);
                 }
             }
             o.charts(c)
@@ -806,7 +952,8 @@ pub fn solve_with(c: &PreflopConfig, seat: Option<usize>, iterations: u32, tick:
     if stopped.into_inner() {
         return Err("取り消しました".into());
     }
-    Ok(Preflop { config: c.clone(), charts })
+    let (charts, behind): (Vec<_>, Vec<_>) = parts.into_iter().unzip();
+    Ok(Preflop { config: c.clone(), charts: charts.concat(), behind: behind.concat() })
 }
 
 impl Preflop {
@@ -1033,6 +1180,29 @@ mod tests {
         check("vs_open", 4, 0, "K2s K9o 43s 76o Q9s 22 J8s A8o", false);
         check("vs_3bet", 3, 5, "AA KK QQ JJ TT AKs AQs AKo KQs", true);
         assert!(bad.is_empty(), "{}", bad.join("\n"));
+    }
+
+    /// アンティがあってレンジが広くても、オープンした人は 3 ベットに一部を降り、後ろに人がいる席の 3 ベットは広くなりすぎない。
+    /// 先頭からの参加は、リンプよりレイズが多い
+    #[test]
+    fn wide_ranges_stay_sensible() {
+        for stack in [100.0, 50.0] {
+            let base = PreflopConfig { stack, ante: 1.0, bb_ante: true, rake: 0.0, ..Default::default() };
+            let r = solve(&PreflopConfig { open: 2.2, open_sb: open_from_sb(2.2), ..base.clone() }, 400).unwrap();
+            for x in 0..4 {
+                for y in x + 1..5 {
+                    let (open, t) = (r.chart("rfi", x, x).unwrap().action(1), r.chart("vs_3bet", x, y).unwrap());
+                    let (a, b) = (0..N).fold((0.0, 0.0), |(a, b), h| (a + open[h] * t.action(0)[h] * class_combos(h), b + open[h] * class_combos(h)));
+                    let three = r.chart("vs_open", y, x).unwrap().total(2);
+                    assert!((0.12..0.8).contains(&(a / b)) && three < 0.23, "{stack} {}-{} 降りる {:.2} 3 ベット {three:.2}", SEATS[x], SEATS[y], a / b);
+                }
+            }
+            let r = solve(&PreflopConfig { open: 1.0, open_sb: 1.0, raise: 2.5, ..base }, 400).unwrap();
+            for x in 0..4 {
+                let c = r.chart("rfi", x, x).unwrap();
+                assert!(c.total(2) > c.total(1), "{stack} {} リンプ {:.2} レイズ {:.2}", SEATS[x], c.total(1), c.total(2));
+            }
+        }
     }
 
     #[test]

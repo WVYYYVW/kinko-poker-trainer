@@ -2,3 +2,11 @@
 /dist
 /src-tauri/gen/schemas
 .DS_Store
+# 署名の秘密鍵と証明書
+*.key
+*.csr
+*.p12
+*.p12.txt
+*.pfx
+*.cer
+*.pem

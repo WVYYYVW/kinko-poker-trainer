@@ -1,5 +1,6 @@
 /* ハンドの記録から、見せる場面 (コマ) を 1 つずつ組み立てる。
    同じハンドの後のほうの記録から作ったコマは、前の記録のコマで必ず始まる。 */
+import { rank } from './board.js';
 const CARDS = { preflop: 0, flop: 3, turn: 4, river: 5 };
 const ORDER = ['preflop', 'flop', 'turn', 'river'];
 
@@ -41,12 +42,20 @@ export function buildFrames(v) {
     const end = v.log.filter((e) => e.street === 'end');
     const wins = end[0]?.action === 'split' ? new Map([...s].filter(([, x]) => !x.folded).map(([k], _, a) => [k, end[0].amount / a.length])) : new Map(end.map((e) => [e.pos, e.amount]));
     const winners = [...wins.keys()].sort((a, b) => (b === v.result.winner) - (a === v.result.winner));
+    // 画面に出すのは、出した分を引いた増減。中央の額と合わない分はレーキ (場代) に取られている
+    const nets = new Map(v.seats.filter((x) => wins.has(x.pos)).map((x) => [x.pos, x.stack - x.start]));
     for (const x of v.seats) s.get(x.pos).stack = x.stack;
     pot = 0;
-    snap('win', { winners, wins });
+    // 一番強い手の人。2 人以上なら引き分け。強い手の人が短いスタックだった時は、サイドポットをほかの人が取る
+    const power = new Map(open ? winners.map((p) => [p, rank([...v.seats.find((x) => x.pos === p).cards, ...v.board])]) : []);
+    const best = Math.max(...power.values()), top = open ? winners.filter((p) => power.get(p) === best) : winners;
+    snap('win', { winners, wins, nets, top, tie: top.length > 1 });
   }
   return frames;
 }
+
+/** そのハンドで引かれたレーキ (場代)。全員のチップの減った分 */
+export const rakeOf = (v) => { const x = v.result ? v.seats.reduce((s, q) => s + q.start - q.stack, 0) : 0; return x > 0.02 ? x : 0; };
 
 /* 参考にしたスマホのポーカーゲームの動画では、相手 1 人の行動に 0.5〜1 秒、チップの回収に 0.3〜0.4 秒、
    カード 1 枚を開くのに 0.15〜0.25 秒を使っていた。順番と重なり方は残し、待つだけの時間を短くしてある。
@@ -79,7 +88,7 @@ export function loosed(v) {
 /** 採点した判断と採点しなかった判断を、打った順に並べる。i = 判断の番号、l = 採点しなかった判断の番号 */
 export const decisions = (v) => [...judged(v).map((at, i) => ({ at, i, r: v.records[i] })), ...loosed(v).map((at, l) => ({ at, l, x: v.loose[l] }))].sort((a, b) => a.at - b.at);
 /** 採点しなかった理由 */
-export const whyLoose = (x) => (x.why === 'callers' ? '先にコールした人がいるプリフロップです。プリフロップの計算は 2 人の勝負を前提にしていて、この場面の良し悪しは決められないので、採点していません。' : x.why === 'multi' ? `${x.players} 人が残るポットでした。この記録を付けた版では、3 人以上の判断を採点していません。` : '前のベットやレイズをした相手より先に打つ番です。計算ではチェックだけを扱い、比べる手がないので、採点していません。');
+export const whyLoose = (x) => (x.why === 'callers' ? '先にコールした人がいるプリフロップです。0.1.4 までの版で打ったハンドなので、採点していません。' : x.why === 'multi' ? `${x.players} 人が残るポットでした。この記録を付けた版では、3 人以上の判断を採点していません。` : '前のベットやレイズをした相手より先に打つ番です。計算ではチェックだけを扱い、比べる手がないので、採点していません。');
 
 /** 判断ごとの、その直前の場面。見つからなければ -1 */
 export const momentsOf = (v, frames) => judged(v).map((i) => frames.findIndex((f) => f.i === i) - 1);

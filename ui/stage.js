@@ -18,7 +18,7 @@ const MOVE = 430;
 const boardX = (i) => BOARD.x + (i - 2) * (BOARD.w + BOARD.gap);
 
 /** 表裏のあるカード。c が無ければ裏だけ */
-function card(c, up = true) {
+export function card(c, up = true) {
   const face = el('div.face');
   const e = el('div.card' + (up ? '.up' : ''), null, el('div.turn', null, face, el('div.rear')));
   e.set = (x) => {
@@ -138,12 +138,14 @@ export class Stage {
   fly(a, b, x, { delay = 0, ms = MOVE, pre = '', big = 1, mute = false } = {}) {
     if (!this.k || this.skipped) return;
     const [dx, dy] = [a.x - b.x, a.y - b.y];
+    // 線は席の丸の外から引き、名前や残りの額に重ねない
+    const far = Math.hypot(dx, dy), gap = Math.min(44, far / 3), len = far - gap;
     const once = (e, frames, t, opt) => {
       this.fx.append(e);
       const an = this.anim(e, frames, t, { fill: 'both', ...opt });
       an ? an.finished.then(() => e.remove(), () => e.remove()) : e.remove();
     };
-    once(el('div.streak', { style: `left:${a.x}px;top:${a.y}px;width:${Math.hypot(dx, dy)}px;rotate:${Math.atan2(-dy, -dx)}rad` }),
+    once(el('div.streak', { style: `left:${a.x - (dx / far) * gap}px;top:${a.y - (dy / far) * gap}px;width:${len}px;rotate:${Math.atan2(-dy, -dx)}rad` }),
       [{ transform: 'scaleX(0)', opacity: 1 }, { transform: 'scaleX(1)', opacity: 0.9, offset: 0.6 }, { transform: 'scaleX(1)', opacity: 0 }], ms * 1.5, { delay, easing: 'ease-out' });
     once(el('div.flying', { style: `left:${b.x}px;top:${b.y}px` }, chips(x), mute ? null : this.sum(el('b'), x, pre)), [
       { transform: `translate(-50%,-50%) translate(${dx}px,${dy}px) scale(${0.85 * big})` },
@@ -220,9 +222,9 @@ export class Stage {
     if (hush) return;
     // 役の名前と、役を作っているカード
     const hero = v.seats.find((x) => x.hero);
-    const who = over && f.open ? v.seats.find((x) => x.pos === f.winners[0]) : f.seats.get(hero.pos).folded ? null : hero;
+    const who = over && f.open ? v.seats.find((x) => x.pos === (f.top.includes(hero.pos) ? hero.pos : f.top[0])) : f.seats.get(hero.pos).folded ? null : hero;
     const m = who?.made.find((q) => q.board === f.board);
-    this.plaque.textContent = m ? (over && f.open ? `${who.hero ? 'あなた' : who.name + ' '}${f.winners.length > 1 ? '' : 'の勝ち'}: ${m.name}` : m.name) : '';
+    this.plaque.textContent = m ? (over && f.open ? `${f.tie ? '引き分け' : `${who.hero ? 'あなた' : who.name + ' '}の勝ち`}: ${m.name}` : m.name) : '';
     this.plaque.classList.toggle('on', !!m);
     this.plaque.classList.toggle('win', over && !!m);
     const all = [...this.cards, ...(who ? this.seats.get(who.pos).hole.children : [])];
@@ -368,7 +370,7 @@ export class Stage {
       this.fly(POT, o.at, f.wins.get(p), { delay: 60, ms: 620, big: 1.2, mute: true });
       this.ring(o.x.hero ? 'win' : 'chip', o.x.hero ? 420 : 600, o.x.hero ? 1 : 0.8);
       if (o.x.hero) this.ring('gather', 540, 0.8);
-      const e = this.sum(el('div.gain', { style: `left:${o.at.x}px;top:${o.at.y - 92}px` }), f.wins.get(p), '+');
+      const e = this.sum(el('div.gain', { style: `left:${o.at.x}px;top:${o.at.y - 92}px` }), Math.max(0, f.nets.get(p)), '+');
       this.fx.append(e);
       const a = this.anim(e, [{ transform: 'translate(-50%,10px)', opacity: 0 }, { transform: 'translate(-50%,0)', opacity: 1, offset: 0.2 }, { transform: 'translate(-50%,-4px)', opacity: 1, offset: 0.8 }, { transform: 'translate(-50%,-10px)', opacity: 0 }], 1500, { delay: 640, fill: 'both' });
       a ? a.finished.then(() => e.remove(), () => e.remove()) : e.remove();

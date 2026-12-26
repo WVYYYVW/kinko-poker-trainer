@@ -85,6 +85,14 @@ export async function getMatch(id) {
   return { match, hands: heads.filter((h) => by.has(h.seq)).map((h) => ({ ...h, view: by.get(h.seq) })) };
 }
 
+/** 対戦の、新しいほうから limit ハンド。古い順に返す */
+export async function getPast(match, limit) {
+  const d = await open(), heads = (await wait(d.transaction('index').objectStore('index').getAll(range(match)))).slice(-limit);
+  if (!heads.length) return [];
+  const views = d.transaction('views').objectStore('views'), got = await Promise.all(heads.map((h) => wait(views.get([match, h.seq]))));
+  return heads.map((h, i) => ({ seq: h.seq, redo: !!h.redo, cut: !!h.cut, view: got[i]?.view })).filter((h) => h.view);
+}
+
 export async function getHand(match, seq) {
   const d = await open();
   const [m, h, list, head] = await Promise.all([

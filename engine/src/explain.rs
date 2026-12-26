@@ -2,7 +2,7 @@
 //!
 //! 頻度は結果であって理由ではない。後付けの説明を防ぐため、よくある理由付けを仮説として
 //! 数値で検証し、支持 / 否定 / 判断不能 を付けたうえで Claude などに渡せる文章にする。
-use crate::{cards::*, game::*, preflop::*, tree::*};
+use crate::{cards::*, game::*, party::{Answer, Guess}, preflop::*, tree::*};
 use rayon::prelude::*;
 use serde::Serialize;
 use std::collections::BTreeMap;
@@ -80,6 +80,8 @@ pub struct Facts {
     pub eqs: Vec<f32>,
     /// 3 人以上のポットで、残っている相手の席。この時の勝率は、全員に勝つ割合
     pub rivals: Vec<usize>,
+    /// 先にコールした人がいるプリフロップの見積もりか
+    pub party: bool,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -651,7 +653,7 @@ pub fn postflop(game: &impl Answers, path: &[Step], info: &NodeInfo, cards: [Car
         let call = info.actions.iter().position(|a| *a == Action::Call).unwrap();
         check(
             &mut checks,
-            ("odds", Some(call), &[hand.equity, need, hand.action_ev[call]]),
+            ("odds", Some(call), &[hand.equity, need, hand.action_ev[call], rake / win]),
             "勝率がコールの必要勝率を満たしている (オッズが合う)",
             judge(hand.equity, need, 0.015),
             format!(
@@ -771,6 +773,7 @@ pub fn postflop(game: &impl Answers, path: &[Step], info: &NodeInfo, cards: [Car
         evs: (0..na).flat_map(|a| by_class(&info.hands[me], |h| h.action_ev[a])).collect(),
         eqs: by_class(&info.hands[me], |h| h.equity),
         rivals: vec![],
+        party: false,
     };
 
     // ---- 文章化 ----
@@ -916,7 +919,7 @@ pub fn preflop(p: &Preflop, chart: &Chart, cards: [Card; 2], opp: Option<&[f32]>
             let need = pay / (win - (win * cx.rake).min(cx.rake_cap));
             check(
                 &mut checks,
-                ("odds", Some(call), &[e, need, ev(call, h)]),
+                ("odds", Some(call), &[e, need, ev(call, h), (win * cx.rake).min(cx.rake_cap) / win]),
                 "勝率がコールの必要勝率を満たしている (オッズが合う)",
                 judge(e, need, 0.015),
                 format!("相手レンジに対する勝率 {}、必要勝率 {}。コールの EV は {:+.2}BB で、ポジションや打ちやすさの分だけ勝率どおりにならない", pct(e), pct(need), ev(call, h)),
@@ -965,7 +968,7 @@ pub fn preflop(p: &Preflop, chart: &Chart, cards: [Card; 2], opp: Option<&[f32]>
                 "vs_3bet" => "vs_4bet",
                 _ => "vs_5bet",
             };
-            if let Some(c) = p.chart(next, chart.versus, chart.seat) {
+            if let (Some(c), Some(_)) = (p.chart(next, chart.versus, chart.seat), versus(&|j| r[j])) {
                 let t = versus(&|j| r[j]).map_or(1e-9, |x| x.1);
                 let f = versus(&|j| r[j] * c.freq[j]).map_or(0.0, |x| x.1) / t;
                 let e = versus(&|j| r[j] * c.freq[169 + j]).map(|x| x.0);
@@ -996,6 +999,18 @@ pub fn preflop(p: &Preflop, chart: &Chart, cards: [Card; 2], opp: Option<&[f32]>
         eqs: if opp.is_some() { (0..169).map(|c| against(c).unwrap_or(0.0)).collect() } else { vec![] },
         ..Default::default()
     };
+    let prompt = pre_prompt(chart, cards, pot, margin, &checks, &resp, None, cx);
+    Explain { checks, facts, prompt }
+}
+
+/// プリフロップの計算結果を文章にする。note = 前提と限界の書き方が、2 人の計算と違う時の文
+fn pre_prompt(chart: &Chart, cards: [Card; 2], pot: f32, margin: f32, checks: &[Check], resp: &str, note: Option<&str>, cx: &Context) -> String {
+    let h = class_of(cards[0], cards[1]);
+    let na = chart.actions.len();
+    let ev = |a: usize, c: usize| chart.ev[a * 169 + c];
+    let fr = |a: usize, c: usize| chart.freq[a * 169 + c];
+    let best = (0..na).max_by(|&a, &b| ev(a, h).total_cmp(&ev(b, h))).unwrap();
+    let name = |a: usize| pre_name(chart.actions[a], chart.amounts[a]);
     let mut s = String::from(RULES);
     s.push_str("\n# 局面\n");
     cx.setup.iter().for_each(|l| {
@@ -1015,7 +1030,7 @@ pub fn preflop(p: &Preflop, chart: &Chart, cards: [Card; 2], opp: Option<&[f32]>
         let _ = writeln!(s, "学習者が選んだアクション: {}", name(c));
     }
     s.push_str("\n# 理由の検証 (アプリが数値で判定)\n");
-    write_checks(&mut s, &checks);
+    write_checks(&mut s, checks);
     if !resp.is_empty() {
         let _ = write!(s, "\n# 攻めた場合の相手の反応\n{resp}");
     }
@@ -1030,8 +1045,86 @@ pub fn preflop(p: &Preflop, chart: &Chart, cards: [Card; 2], opp: Option<&[f32]>
             let _ = writeln!(s, "| {}{} | {} | {:.2} | {} |", class_name(c), if c == h { " (このハンド)" } else { "" }, name(b), ev(b, c), f.join(", "));
         }
     }
+    if let Some(n) = note {
+        s.push_str(n);
+        return s;
+    }
     s.push_str("\n# この計算の前提と限界\n- プリフロップは簡略モデルの近似解。参加者は最大 2 人とし、フロップ以降の価値は「勝率 + ポジションやハンドの強さ・打ちやすさの補正」で見積もっている。補正は、代表的な局面のフロップ以降を解いた結果に当てはめた式。\n- そのため境界付近のハンドの判断や細かい頻度は信頼しすぎないこと。\n- 相手が計算どおりに打つ前提で、実際の相手の癖は反映していない。\n");
-    Explain { checks, facts, prompt: s }
+    s
+}
+
+/// 先にコールした人がいるプリフロップの説明。chart = 見積もりを表の形にしたもの
+pub fn party(g: &Guess, chart: &Chart, cards: [Card; 2], foe: &[f32], pot: f32, cx: &Context) -> Explain {
+    let h = class_of(cards[0], cards[1]);
+    let na = chart.actions.len();
+    let ev = |a: usize| chart.ev[a * 169 + h];
+    let best = g.best(h);
+    let name = |a: usize| pre_name(chart.actions[a], chart.amounts[a]);
+    let mut checks = vec![];
+    let others = || (0..na).filter(|&a| a != best);
+    let near: Vec<usize> = others().filter(|&a| ev(best) - ev(a) < g.margin(h, a, best)).collect();
+    let claim = format!("{}が他の選択肢よりはっきり優れている", name(best));
+    let next = others().max_by(|&a, &b| ev(a).total_cmp(&ev(b))).unwrap_or(best);
+    let (gap, margin) = (ev(best) - ev(next), g.margin(h, next, best));
+    if near.is_empty() {
+        check(&mut checks, ("clear_best", Some(best), &[gap, margin]), &claim, Verdict::Supported, format!("次点との EV 差 {gap:.2}BB は見積もりの誤差 {margin:.2}BB を上回る"));
+    } else {
+        let mut v = vec![gap, margin, best as f32];
+        v.extend(near.iter().map(|&a| a as f32));
+        check(&mut checks, ("clear_best", Some(best), &v), &claim, Verdict::Unclear, format!("{} との差は見積もりの誤差 {margin:.2}BB より小さく、優劣を付けられない", near.iter().map(|&a| name(a)).collect::<Vec<_>>().join("・")));
+    }
+    let many = g.rivals.len();
+    let call = chart.actions.iter().position(|a| *a == "call");
+    if let (Some(a), Some([need, rake])) = (call, g.need) {
+        let e = g.equity[h];
+        check(
+            &mut checks,
+            ("odds", Some(a), &[e, need, ev(a), rake]),
+            "勝率がコールの必要勝率を満たしている (オッズが合う)",
+            judge(e, need, 0.015),
+            format!("もう参加している {many} 人全員に勝つ割合 {}、必要勝率 {}。コールの EV は {:+.2}BB で、フロップ以降の打ちやすさや後ろの人の参加の分だけ、勝率どおりにならない", pct(e), pct(need), ev(a)),
+        );
+        if e > need + 0.015 && ev(a) < -margin {
+            check(&mut checks, ("odds_trap", Some(a), &[ev(a)]), "オッズが合うのでコールすべき", Verdict::Refuted, format!("勝率は足りるがコールの EV は {:+.2}BB。後のベットや後ろの席の参加で、勝率どおりには取れない", ev(a)));
+        }
+    }
+    let mut resp = String::new();
+    for a in 0..na {
+        let Some([all, need]) = g.quiet[a] else { continue };
+        let n = name(a);
+        let who: Vec<&Answer> = g.answers.iter().filter(|x| x.action == a).collect();
+        // 誰か 1 人が受けた時の勝率。受けやすい人ほど重く数える
+        let mut left = 1.0;
+        let (mut x, mut w) = (0.0, 0.0);
+        for r in &who {
+            let k = left * r.mix[1].2;
+            if let Some(e) = r.called {
+                (x, w) = (x + e * k, w + k);
+            }
+            left *= r.mix[0].2;
+        }
+        if w > 0.005 {
+            check(&mut checks, ("value", Some(a), &[x / w, g.equity[h]]), &format!("{n}はバリュー (コールしてくる手に勝っている)"), judge(x / w, 0.5, 0.02), format!("1 人がコールした時の、その手に対する勝率は {}", pct(x / w)));
+        }
+        let id = if many > 1 { "all_fold" } else { "fold_only" };
+        check(&mut checks, (id, Some(a), &[all, need]), &format!("{n}は{}だけで利益が出る", if many > 1 { "全員が降りる" } else { "フォールド" }), judge(all, need, 0.02), format!("全員が降りる割合 {}、損益分岐 {}", pct(all), pct(need)));
+        let _ = writeln!(resp, "- {n}: 全員が降りる割合 {}", pct(all));
+        for r in &who {
+            let _ = writeln!(resp, "  - {} (前の人が全員降りた時): 降りる {} / 受ける {} / 上げ返す {}{}", SEATS[r.seat], pct(r.mix[0].2), pct(r.mix[1].2), pct(r.mix[2].2), r.called.map_or(String::new(), |e| format!("、受けた時の勝率 {}", pct(e))));
+        }
+    }
+    let replies = g
+        .answers
+        .iter()
+        .enumerate()
+        .map(|(i, r)| Reply { action: r.action, seat: Some(r.seat), mix: r.mix.iter().copied().filter(|m| m.2 > 0.0 || m.0 != "raise").collect(), need: (i == 0).then(|| g.quiet[r.action].map(|q| q[1])).flatten(), called: r.called, callers: vec![], folders: vec![] })
+        .collect();
+    let facts = Facts { equity: call.or(chart.actions.iter().position(|a| *a == "check")).map(|_| g.equity[h]), margin, foe: foe.to_vec(), replies, evs: chart.ev.clone(), eqs: g.equity.clone(), rivals: g.rivals.clone(), party: true, ..Default::default() };
+    let note = format!(
+        "\n# この計算の前提と限界\n- 先にコールした人がいるので、2 人用の表ではなく、残っている {many} 人の手の幅から直接見積もった値。フロップ以降の取り分は、3〜6 人のポットを実際に解いた結果に当てはめた式で補っている。\n- 誤差は約 {margin:.2}BB。これより小さい差で優劣を決めない。頻度の列は「一番良い行動」を示すだけで、均衡の混合頻度ではない。\n- 相手はこの計算の戦略どおりに打つ前提で、相手の癖は反映していない。\n"
+    );
+    let prompt = pre_prompt(chart, cards, pot, margin, &checks, &resp, Some(&note), cx);
+    Explain { checks, facts, prompt }
 }
 
 #[cfg(test)]

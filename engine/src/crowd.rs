@@ -230,6 +230,7 @@ impl Crowd {
             evs: (0..na).flat_map(|a| by_class(&info.hands[0], |h| h.action_ev[a])).collect(),
             eqs: by_class(&info.hands[0], |h| h.equity),
             rivals: rivals.iter().map(|&s| self.seats[s]).collect(),
+            party: false,
         };
 
         // ---- 文章化 ----

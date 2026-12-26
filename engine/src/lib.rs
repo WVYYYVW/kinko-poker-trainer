@@ -12,6 +12,7 @@ mod crowd;
 pub mod levels;
 pub mod library;
 mod multi;
+pub mod party;
 pub mod solved;
 pub mod explain;
 pub mod table;

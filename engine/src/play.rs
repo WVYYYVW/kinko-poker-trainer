@@ -4,7 +4,7 @@
 //! そのポットは crowd.rs の計算で打ち、採点する。後ろの人がレイズで加わることは無い。
 //! ヒーローの判断が残っている間、手前のボットはコール参加を控える。
 use crate::{cards::*, explain::{self, label, Check, Context, Explain, Facts}, game::*, icm::Icm, multi, persona::*, preflop::*, progress::Progress, tree::*};
-use crate::{crowd::{Crowd, Money}, many::{self, Detail, Many, Mid, Scene, Side}, solved::{Sheet, Solved}, levels};
+use crate::{crowd::{Crowd, Money}, party::{Guess, Party}, many::{self, Detail, Many, Mid, Scene, Side}, solved::{Sheet, Solved}, levels};
 use serde::{Deserialize, Serialize};
 use std::sync::{
     atomic::{AtomicBool, AtomicU32, Ordering::Relaxed},
@@ -431,6 +431,8 @@ struct Hand {
     early: Vec<usize>,
     /// early に入ったことのある席 (答えた後も残る)
     joined: Vec<usize>,
+    /// 最初の参加者の全額を超えて、自分が選んだ額。None なら、残っている相手に届く全額
+    over: Option<f32>,
     ranges: [Vec<f32>; 6],
     /// 相手の手の幅の見積もり。採点に使う ranges (均衡の幅) と違い、設定した相手の傾向で直してある。勝率の目安にだけ使う
     seen: [Vec<f32>; 6],
@@ -439,6 +441,8 @@ struct Hand {
     result: Option<HandResult>,
     /// ヒーローの番なら局面
     turn: Option<Turn>,
+    /// 先にコールした人がいるプリフロップなら、残っている全員を数えた見積もり
+    party: Option<Arc<Guess>>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -543,8 +547,24 @@ fn payouts(format: Format, entrants: usize) -> Vec<f32> {
 
 /// これより計算誤差 (ポット比 %) が大きい場面は、はっきりした損のほかは採点しない
 const ROUGH: f32 = 5.0;
+/// 均衡でその行動が起こる割合が、設定した相手で起こる割合のこの倍に届かなければ、相手の手の見積もりに実際の傾向を混ぜる
+const COMMON: f32 = 0.3;
 /// 3 人以上の計算で、この 2 倍より選ばれにくい行動は、どの手でもこの割合で選ぶとみなして解き直す
 const UNLIKELY: f32 = 0.02;
+/// ポットの 1 割に満たない額を求められただけなら、コールで得をする手は降りない。
+/// 計算の誤差 (ポット比) がコールの額より大きいと、ただ同然の額にも降りる割合が残るため
+fn keep_price(moves: &[Move], p: &mut [f32], ev: &[f32], call: f32, pot: f32) {
+    if moves.first() == Some(&Move::Fold) && moves.get(1) == Some(&Move::Passive) && call < 0.1 * (pot - call) && ev[1] > ev[0] {
+        p[1] += std::mem::take(&mut p[0]);
+    }
+}
+
+/// 飛んだ人の順位。left = 残っている人数、mine = 自分の始めのチップ、out = 同じハンドで飛んだ、ほかの人の始めのチップ。
+/// 同時に飛んだ時は、始めのチップが多かった人が上の順位になる
+fn place_out(left: usize, mine: f32, out: &[f32]) -> usize {
+    left + 1 + out.iter().filter(|&&x| x > mine + 1e-3).count()
+}
+
 /// 許容誤差がこれ以下の設定では、2 人のフロップも手をまとめずに解く (ポット比 %)
 const EXACT: f32 = 0.3;
 
@@ -727,7 +747,8 @@ impl Session {
         let mut st = [0.0; 6];
         (0..6).filter(|&i| who[i] != usize::MAX).for_each(|i| st[i] = self.chips[who[i]] / bb);
         // 入賞が遠いうちは ICM の影響がほぼ無いのでチップ期待値で計算する
-        let icm = r.format == Format::Sng || r.format == Format::Mtt && (self.entrants <= 18 || self.remaining() <= self.payouts.len() * 8 / 5 + 1);
+        // 賞金をもらえるのが 1 位だけなら、賞金の期待額はチップの量に比例する。ICM を使っても答えは同じ
+        let icm = self.payouts.len() > 1 && (r.format == Format::Sng || r.format == Format::Mtt && (self.entrants <= 18 || self.remaining() <= self.payouts.len() * 8 / 5 + 1));
         // トーナメントでは、強制ベットをチップの整数に揃える
         let whole = |x: f32| match r.chip * bb {
             one if r.format != Format::Ring && one.is_finite() && one >= 1.0 => (x * one).round() / one,
@@ -784,11 +805,14 @@ impl Session {
                 r?;
             }
             let easy = match &self.hand {
-                Some(Hand { turn: Some(Turn::Pre(c)), pre, cards, hero, joined, .. }) => {
-                    // 先にコールした人がいると、ペアや同じスートの手は、2 人の計算では降りる手でも参加する価値が出てくる
+                Some(Hand { turn: Some(Turn::Pre(c)), pre, cards, hero, joined, party, .. }) => {
                     let [a, b] = cards[*hero];
-                    let hope = !joined.is_empty() && (a >> 2 == b >> 2 || a & 3 == b & 3);
-                    !hope && pre.charts[*c].actions[0] == "fold" && pre.charts[*c].freq[class_of(a, b)] > 0.98
+                    // 先にコールした人がいる時は、見積もりで参加がはっきり損になる手だけを飛ばす
+                    let k = class_of(a, b);
+                    pre.charts[*c].actions[0] == "fold" && match party {
+                        Some(g) => (1..g.quiet.len()).all(|i| g.ev[i * 169 + k] < -g.margin(k, i, 0)),
+                        None => joined.is_empty() && pre.charts[*c].freq[k] > 0.98,
+                    }
                 }
                 // 自分が選ぶ場面のなかったハンド。ブラインドだけで全額になって勝負した時は、結果を見せる
                 Some(h) => h.turn.is_none() && (h.folded[h.hero] || !h.result.as_ref().is_some_and(|r| r.showdown)),
@@ -1022,7 +1046,10 @@ impl Session {
             self.hands_in_level += 1;
             if self.hands_in_level > self.rules.level(self.level).hands {
                 self.hands_in_level = 1;
+                let before = self.bb();
                 self.level = (self.level + 1).min(self.rules.level_count() - 1);
+                // ブラインドが上がると 1BB の大きさが変わる。チップの量は同じなので、新しい 1BB で数え直す
+                self.skipped_net *= before / self.bb();
             }
         }
         let who = self.positions();
@@ -1066,12 +1093,14 @@ impl Session {
             depth: 0,
             early: vec![],
             joined: vec![],
+            over: None,
             ranges: std::array::from_fn(|_| vec![1.0; 169]),
             seen: std::array::from_fn(|_| vec![1.0; 169]),
             post: None,
             multi: None,
             result: None,
             turn: None,
+            party: None,
             cfg,
             pre,
         });
@@ -1158,6 +1187,7 @@ impl Session {
         }
         if seat == h.hero {
             h.turn = Some(Turn::Pre(ci));
+            h.party = h.reckon(&h.pre, ci);
             return Ok(());
         }
         let (hero, waiting) = (h.hero, !h.acted[h.hero]);
@@ -1219,10 +1249,11 @@ impl Session {
             "custom" => vec![(1.0, r.custom.clamp())],
             id => PERSONAS.iter().filter(|p| p.id == id).map(|p| (1.0, p.traits)).collect(),
         };
+        let all: f32 = cast.iter().map(|c| c.0).sum::<f32>().max(1e-9);
         let h = self.hand.as_mut().unwrap();
         let (players, stack) = (h.cfg.players, h.start[s]);
         for (k, x) in h.seen[s].iter_mut().enumerate() {
-            *x *= cast.iter().map(|(w, t)| { let (limp, p) = lean(t, c, k, players, to_call, stack); w * did(limp, &p) }).sum::<f32>();
+            *x *= cast.iter().map(|(w, t)| { let (limp, p) = lean(t, c, k, players, to_call, stack); w / all * did(limp, &p) }).sum::<f32>();
         }
     }
 
@@ -1522,6 +1553,7 @@ impl Session {
             let call = options.iter().find(|o| o.0 == "call").map_or(0.0, |o| o.1 - h.bet[s]);
             let rank = crowd.rank(sc.who, me);
             bend(&self.foe(s).traits(), &Setting::post(h.board.len() - 2, call / (pot_of(h) - call).max(0.01), h.lead(s), alive.len() > 2), &moves, &mut p, Sight { rank, feel: feel(rank, bits(&h.cards[s]), bits(&h.board)) });
+            keep_price(&moves, &mut p, &sc.hands[me].3, call, pot_of(h));
             let mut a = self.rng.pick(&p);
             // 計算を軽くするために省いたレイズも、前の版の記録には出てくる
             let extra: Vec<_> = h.multi_options(s).into_iter().filter(|o| kind_of(o.0) == Move::Aggressive && moves[moves.len() - 1] != Move::Aggressive).collect();
@@ -1834,7 +1866,17 @@ impl Session {
                     .map(|e| (e.pos == pos[1]) as usize);
                 h.board = h.deck[..h.board.len() + 1].to_vec();
                 let card = *h.board.last().unwrap();
-                let next = [0, 1].map(|p| kept(&info.hands[p], h.cards[pos[p]], Some(card)));
+                // ほとんど選ばれない行動の後は、どの手でもたまにはそうするとみなした分を足す
+                let first = post.game.query(&[])?;
+                let total = |v: &[HandInfo]| v.iter().map(|x| x.weight).sum::<f32>();
+                let hands = [0, 1].map(|p: usize| {
+                    let (mut now, old) = (info.hands[p].clone(), &first.hands[p]);
+                    if now.len() == old.len() && total(&now) < 2.0 * UNLIKELY * total(old) {
+                        now.iter_mut().zip(old).for_each(|(x, o)| x.weight += UNLIKELY * o.weight);
+                    }
+                    now
+                });
+                let next = [0, 1].map(|p| kept(&hands[p], h.cards[pos[p]], Some(card)));
                 self.start_street(next, pos, aggr)
             }
             _ => {
@@ -1867,6 +1909,7 @@ impl Session {
                 let call = info.street_bets[1 - info.player] - info.street_bets[info.player];
                 let scene = Setting::post(h.board.len() - 2, call / (info.pot - call).max(0.01), h.lead(seat), false);
                 bend(&self.foe(seat).traits(), &scene, &moves, &mut p, Sight { rank: strength, feel: feel(strength, bits(&h.cards[seat]), bits(&h.board)) });
+                keep_price(&moves, &mut p, &me.action_ev, call, info.pot);
                 let mut a = self.rng.pick(&p);
                 let options: Vec<_> = info.actions.iter().map(label).collect();
                 if let Some(x) = self.scripted(seat, &options)? {
@@ -1986,9 +2029,8 @@ impl Session {
         let lost: f32 = (first..6).filter(|&s| fin[s] < 0.02).map(|s| fin[s].max(0.0)).sum();
         self.chips[who[winner]] += lost * bb;
         if self.chips[who[hero]] <= 0.0 {
-            // 同時に飛んだ時は、始めのチップが多かった人が上の順位になる
-            let above = (first..6).filter(|&s| s != hero && began[s] > began[hero] + 1e-3 && self.chips[who[s]] <= 0.0).count();
-            self.place = Some(self.remaining() + 1 + above);
+            let out: Vec<f32> = (first..6).filter(|&s| s != hero && self.chips[who[s]] <= 0.0).map(|s| began[s]).collect();
+            self.place = Some(place_out(self.remaining(), began[hero], &out));
             return Ok(());
         }
         self.other_tables();
@@ -2083,10 +2125,7 @@ impl Session {
                 None => (1.0, h.start[me].min((me + 1..6).map(|s| h.start[s]).fold(0.0, f32::max))),
                 Some((_, Entry::Jam)) => return None,
                 // 直前の上げ幅。最初の参加に対しては BB からの差
-                Some((x, _)) => {
-                    let foe = if x == me { h.caller? } else { x };
-                    (top - if h.depth == 0 { 1.0 } else { h.bet[me] }, h.start[me].min(h.start[foe]))
-                }
+                Some(_) => (top - if h.depth == 0 { 1.0 } else { h.bet[me] }, h.cover(me)),
             },
             Turn::Post(_) => {
                 let p = h.post.as_ref()?;
@@ -2167,6 +2206,9 @@ impl Session {
             Turn::Pre(ci) => {
                 let c = &h.pre.charts[ci];
                 let cl = class_of(h.cards[h.hero][0], h.cards[h.hero][1]);
+                // 最初の参加者の全額を超える分は、後からコールで加わった人との勝負。表は最初の参加者の全額で解く
+                let full = h.opener.map(|_| h.start[h.hero].min(h.start[c.versus])).filter(|f| to > f - 0.5);
+                let (over, to) = (full.map(|f| to.max(f)), full.unwrap_or(to));
                 let custom = match h.opener {
                     None => Custom { x: h.hero, y: 0, limp: false, depth: 0, size: to },
                     Some((x, e)) => Custom { x, y: if x == h.hero { c.versus } else { h.hero }, limp: e == Entry::Limp, depth: h.depth + 1, size: to },
@@ -2177,14 +2219,23 @@ impl Session {
                 let pre = self.solve_pre(&cfg, Some(custom.x))?;
                 let next = pre.charts.iter().position(|n| n.kind == c.kind && n.seat == c.seat && n.versus == c.versus).ok_or(missing)?;
                 let names = h.pre_options(ci);
+                let guess = h.party.as_ref().map(|g| g.chart(c, &names, pot_of(h)));
+                let c = guess.as_ref().unwrap_or(c);
                 let usual = names.iter().enumerate().map(|(a, n)| Choice { action: n.0, amount: n.1, freq: c.freq[a * 169 + cl], ev: c.ev[a * 169 + cl] }).collect();
                 let h = self.hand.as_mut().unwrap();
+                h.over = over;
+                let to = over.unwrap_or(to);
+                let near = |v: &[(&'static str, f32)]| v.iter().position(|o| (if limp { o.0 == "limp" } else { ["bet", "raise", "allin"].contains(&o.0) }) && (o.1 - to).abs() < 0.05);
+                let party = h.reckon(&pre, next);
+                let before = std::mem::replace(&mut h.party, party);
                 let old = (std::mem::replace(&mut h.pre, pre), h.turn.replace(Turn::Pre(next)));
                 let r = near(&self.options()).ok_or(missing.to_string()).and_then(|a| self.apply_hero(a, usual));
                 if r.is_err() {
                     let h = self.hand.as_mut().unwrap();
                     (h.pre, h.turn) = old;
+                    h.party = before;
                 }
+                self.hand.as_mut().unwrap().over = None;
                 r
             }
             Turn::Post(info) => {
@@ -2282,12 +2333,12 @@ impl Session {
             setup.push(format!("SB は {:.2}BB", h.cfg.sb));
         }
         if r.format != Format::Ring {
-            setup.push(if h.cfg.icm.is_some() { "賞金期待値 (ICM) で計算".into() } else { "入賞まで遠いためチップ期待値で計算".into() });
+            setup.push(if h.cfg.icm.is_some() { "賞金期待値 (ICM) で計算".into() } else if self.payouts.len() < 2 { "賞金は 1 位だけなので、チップ期待値で計算 (賞金の期待額に比例する)".into() } else { "入賞まで遠いためチップ期待値で計算".into() });
         }
         let st: Vec<String> = (h.cfg.first_seat()..6).map(|s| format!("{}{} {:.1}", name(s), if s == h.hero { "(自分)" } else { "" }, h.start[s])).collect();
         setup.push(format!("開始時スタック (BB): {}", st.join(", ")));
         if !h.joined.is_empty() && matches!(turn, Turn::Pre(_)) {
-            setup.push(format!("自分より先に、{} 人がコールで加わっている。下の表は、その人たちがいない 2 人の勝負として計算した目安で、採点には使わない。実際はポットが大きく相手も多いので、コールに必要な勝率は下がり、全員に勝つ割合も下がる", h.joined.len()));
+            setup.push(format!("自分より先に、{} 人がコールで加わっている。下の表は、その人たちも数えた見積もり", h.joined.len()));
         }
         let history = h
             .log
@@ -2313,6 +2364,10 @@ impl Session {
                 let c = &h.pre.charts[*c];
                 if chosen.is_some_and(|a| a >= c.actions.len()) {
                     return Err("そのアクションは選べません".into());
+                }
+                if let Some(g) = &h.party {
+                    let pot = pot_of(h);
+                    return Ok(explain::party(g, &g.chart(c, &h.pre_options_of(c), pot), h.cards[h.hero], &h.ranges[c.versus], pot, &cx));
                 }
                 let opp = (c.versus != c.seat).then(|| h.ranges[c.versus].as_slice());
                 Ok(explain::preflop(&h.pre, c, h.cards[h.hero], opp, pot_of(h), h.put[h.hero], &cx))
@@ -2400,7 +2455,8 @@ impl Session {
             let small = ["best", "good"].contains(&grade(gap, 0.0, pot));
             // 均衡が混ぜて使う行動どうしの EV は本来同じ。残った差は計算の粗さなので、損に数えない
             let mixed = !own && choices[a].freq >= explain::MIXED;
-            if !mixed && gap >= if own { error } else { margin } {
+            // 額を変えて別々に解いた答えは、両方の誤差が重なる。はっきり超えた時だけ損とする
+            if !mixed && gap >= if own { error * 1.5 } else { margin } {
                 return (grade(gap, 0.0, pot), gap, choices);
             }
             // 損とは言えないが、見かけの差が大きい時は、良いとも言わない
@@ -2413,18 +2469,35 @@ impl Session {
                 let c = &h.pre.charts[*ci];
                 let names = h.pre_options(*ci);
                 let cl = class_of(cards[0], cards[1]);
-                let choices = (0..n)
+                let pot = pot_of(h);
+                let guess = h.party.as_ref().map(|g| (g, g.chart(c, &names, pot)));
+                let c = guess.as_ref().map_or(c, |g| &g.1);
+                let choices: Vec<Choice> = (0..n)
                     .map(|i| Choice { action: names[i].0, amount: names[i].1, freq: c.freq[i * 169 + cl], ev: c.ev[i * 169 + cl] })
                     .collect();
-                let pot = pot_of(h);
-                if !h.joined.is_empty() {
+                if !h.joined.is_empty() && guess.is_none() {
                     let to_call = c.actions.iter().position(|a| *a == "call").map_or(0.0, |a| names[a].1 - h.put[hero]);
                     let foes: Vec<usize> = (0..6).filter(|&s| s != hero && !h.folded[s] && h.acted[s]).collect();
                     let equity = h.share_against(&foes);
                     return Ok(Judged::Loose(Loose { why: "callers", street: "preflop", pos: hero, action: names[a].0, amount: names[a].1, pot, to_call, players: foes.len() + 1, equity }));
                 }
                 // 額を変えて別々に解いた時の EV のずれは、レイズが重なってポットが大きいほど広がる
-                let (grade, loss, choices) = finish(choices, pot, margin, false);
+                let (grade, loss, choices) = match &guess {
+                    // 見積もりは行動ごとに誤差が違う。誤差を超えた差だけを損に数え、超えない差は、小さい時だけ正解とする
+                    Some((g, _)) => {
+                        let own = !usual.is_empty();
+                        let list = if own { &usual } else { &choices };
+                        let best = (0..list.len()).max_by(|&i, &j| list[i].ev.total_cmp(&list[j].ev)).unwrap();
+                        let gap = (list[best].ev - choices[a].ev).max(0.0);
+                        let least = g.margin(cl, a, best.min(n - 1));
+                        if gap >= least {
+                            (grade(gap, 0.0, pot), gap, choices)
+                        } else {
+                            (if ["best", "good"].contains(&grade(gap, 0.0, pot)) { "best" } else { "unsure" }, 0.0, choices)
+                        }
+                    }
+                    None => finish(choices, pot, margin, false),
+                };
                 Judged::graded(Record {
                     street: "preflop",
                     situation: c.kind.into(),
@@ -2686,6 +2759,14 @@ impl Hand {
 
     fn on_board(&self, p: usize) -> Result<Hands, String> {
         let mut r = self.ranges[p].clone();
+        // 均衡がめったに使わない行動 (浅い持ち分でのコールだけの参加など) をした相手の手は、均衡の割合からは読めない。
+        // 設定した相手がその行動をする割合の COMMON 倍に届かない分だけ、その相手たちが持っている手を混ぜる
+        let mass = |v: &[f32]| v.iter().enumerate().map(|(k, x)| x * class_combos(k)).sum::<f32>();
+        let (own, seen) = (mass(&r), mass(&self.seen[p]));
+        let trust = own / (COMMON * seen).max(1e-9);
+        if p != self.hero && trust < 1.0 && seen > 1e-6 {
+            r.iter_mut().zip(&self.seen[p]).for_each(|(x, s)| *x = trust * *x / own.max(1e-9) + (1.0 - trust) * s / seen);
+        }
         let max = r.iter().copied().fold(0.0, f32::max).max(1e-6);
         r.iter_mut().for_each(|x| {
             *x /= max;
@@ -2763,12 +2844,33 @@ impl Hand {
 
     /// プリフロップの表の各行動を、記録に残る名前と額で表す
     fn pre_options(&self, ci: usize) -> Vec<(&'static str, f32)> {
-        let c = &self.pre.charts[ci];
+        self.pre_options_of(&self.pre.charts[ci])
+    }
+    /// 先にコールした人がいる時に、残っている全員を数えて価値を見積もる。いなければ None
+    fn reckon(&self, pre: &Preflop, ci: usize) -> Option<Arc<Guess>> {
+        let limp = self.opener.is_some_and(|(_, e)| e == Entry::Limp);
+        if self.joined.is_empty() || self.opener.is_some_and(|(_, e)| e == Entry::Jam) {
+            return None;
+        }
+        let chart = &pre.charts[ci];
+        let p = Party { pre, chart, options: self.pre_options_of(chart), start: self.start, put: self.put, folded: self.folded, acted: self.acted, ranges: &self.ranges, limp, depth: self.depth };
+        p.guess(class_of(self.cards[self.hero][0], self.cards[self.hero][1])).map(Arc::new)
+    }
+    /// 席 s が全額を出した時に、残っているほかの人のだれかが受けられる額
+    fn cover(&self, s: usize) -> f32 {
+        self.start[s].min((0..6).filter(|&i| i != s && !self.folded[i]).map(|i| self.start[i]).fold(0.0, f32::max))
+    }
+    fn pre_options_of(&self, c: &Chart) -> Vec<(&'static str, f32)> {
         (0..c.actions.len())
             .map(|a| {
                 // 先のオールインが 1BB より少なくても、コールには 1BB が要る
                 let least = if c.actions[a] == "call" { 1.0 } else { 0.0 };
-                let amount = c.amounts[a].max(least).min(self.start[c.seat]);
+                let mut amount = c.amounts[a].max(least).min(self.start[c.seat]);
+                // 表の全額は、最初の参加者と 2 人だけの勝負の額。自分の全額は、残っている相手の一番多い人に届くところまで
+                if c.seat == self.hero && c.versus != c.seat && ["raise", "allin"].contains(&c.actions[a]) && amount >= self.start[c.seat].min(self.start[c.versus]) - 1e-3 {
+                    amount = self.over.unwrap_or(self.cover(c.seat)).max(amount);
+                    return (if amount >= self.cover(c.seat) - 1e-3 { "allin" } else { "raise" }, amount);
+                }
                 let all = amount >= self.start[c.seat] - 1e-3;
                 (if all && c.actions[a] == "raise" { "allin" } else { c.actions[a] }, amount)
             })
@@ -2951,6 +3053,105 @@ mod tests {
     }
 
     /// 対戦の評価 (S〜C) の境目を決めるための測定。打ち方ごとに「EV ロス ÷ ポット」の平均を出す
+    #[test]
+    fn payouts_keep_a_tiny_price() {
+        let m = [Move::Fold, Move::Passive, Move::Aggressive];
+        let run = |ev: [f32; 3], call: f32, pot: f32| { let mut p = [0.4, 0.5, 0.1]; keep_price(&m, &mut p, &ev, call, pot); p };
+        assert_eq!(run([0.0, 3.0, 1.0], 1.0, 140.7), [0.0, 0.9, 0.1], "139.7 のポットに 1 なら降りない");
+        assert_eq!(run([0.0, -0.1, -1.0], 1.0, 140.7), [0.4, 0.5, 0.1], "勝ち目がない手は降りてよい");
+        assert_eq!(run([0.0, 3.0, 1.0], 5.0, 15.0), [0.4, 0.5, 0.1], "普通の額なら、計算と性格のとおりに打つ");
+    }
+
+    /// 均衡がめったに使わない行動 (SB のコールだけの参加など) をした相手は、設定した相手が実際に持っている手で見積もる
+    #[test]
+    fn rare_actions_borrow_the_habits() {
+        let mut s = Session::new(Rules { opponent: "novice".into(), stack: 20.0, ..rules(Format::Ring) }, 3).unwrap();
+        s.time_scale = 0.0;
+        s.deal().unwrap();
+        let h = s.hand.as_mut().unwrap();
+        h.hero = 2;
+        h.board = h.deck[..3].to_vec();
+        let aa = class_of(48, 49);
+        let kj = class_of(44, 37);
+        let part = |h: &Hand, c: usize| { let v = h.on_board(4).unwrap(); v.iter().filter(|x| class_of(x.0[0], x.0[1]) == c).map(|x| x.1).sum::<f32>() / v.iter().map(|x| x.1).sum::<f32>() };
+        // 均衡では AA だけが 0.3% の割合でコールし、実際の相手は KJo を含む 1 割の手でコールする
+        h.ranges[4] = (0..169).map(|k| if k == aa { 0.6 } else { 0.0 }).collect();
+        h.seen[4] = (0..169).map(|k| if k == kj { 0.9 } else { 0.08 }).collect();
+        h.cards[4] = [0, 5];
+        assert!(part(h, kj) > 0.05 && part(h, aa) < 0.6, "{} {}", part(h, kj), part(h, aa));
+        // 均衡でもよくある行動なら、均衡の割合のまま
+        h.ranges[4] = (0..169).map(|k| if k == aa { 0.6 } else { 0.05 }).collect();
+        assert!(part(h, kj) < 0.02);
+        // 自分の手は、ほかの人の傾向では変えない
+        h.hero = 4;
+        h.ranges[4] = (0..169).map(|k| if k == aa { 0.6 } else { 0.0 }).collect();
+        assert!(part(h, kj) < 1e-6);
+    }
+
+    /// 自分の全額は、残っている相手のだれかに届く額まで出せる。先に参加した人の持ち分では頭打ちにならない
+    #[test]
+    fn hero_can_always_shove_the_whole_stack() {
+        use rayon::prelude::*;
+        let got: Vec<[usize; 3]> = (0..24u64)
+            .into_par_iter()
+            .map(|seed| {
+                let r = Rules { opponent: "novice".into(), multiway: true, skip_easy: false, open: 1.0, stack: 25.0, raise: 2.5, ..rules(Format::Sng) };
+                let mut s = Session::new(r, seed + 7).unwrap();
+                s.time_scale = 0.0;
+                let mut rng = Rng::new(seed);
+                // 持ち分をばらばらにする
+                for c in s.chips.iter_mut() {
+                    *c = (*c * (0.3 + 1.4 * rng.f())).round();
+                }
+                let mut n = [0; 3];
+                for _ in 0..12 {
+                    if s.place.is_some() {
+                        break;
+                    }
+                    let mut v = s.next_hand().unwrap();
+                    while let Some(d) = v.decision.clone() {
+                        if v.street != "preflop" || d.raise.is_none() {
+                            v = s.act(0).unwrap();
+                            continue;
+                        }
+                        let me = v.seats.iter().find(|x| x.hero).unwrap();
+                        let whole = v.seats.iter().filter(|x| !x.hero && !x.folded).map(|x| x.start).fold(0.0, f32::max).min(me.start);
+                        let (start, blind) = (me.start, me.start - me.stack - me.bet);
+                        let high = d.raise.unwrap()[1];
+                        assert!((high - whole).abs() < 0.02, "上限 {high} 全額 {whole} {d:?}");
+                        assert!(d.actions.iter().all(|a| a.0 != "allin" || (a.1 - whole).abs() < 0.02), "全額 {whole} {:?}", d.actions);
+                        n[0] += 1;
+                        n[1] += (d.callers > 0) as usize;
+                        // 半分は全額、残りは先に参加した人の全額を少し超える額
+                        let foe = s.hand.as_ref().unwrap().opener.map_or(0.0, |o| s.hand.as_ref().unwrap().start[o.0]);
+                        let to = if rng.f() < 0.5 || foe + 1.0 > whole { whole } else { (foe + whole) / 2.0 };
+                        v = s.raise_to(to).unwrap();
+                        let e = v.log.iter().find(|e| e.pos == s.hand.as_ref().unwrap().hero && ["raise", "allin"].contains(&e.action)).unwrap();
+                        assert!((e.amount - to).abs() < 0.06 || whole - to < 0.5 && (e.amount - whole).abs() < 0.06, "{to} のはずが {e:?}");
+                        let _ = (start, blind);
+                        if foe > 0.0 && to > foe + 0.5 {
+                            n[2] += 1;
+                        }
+                    }
+                    // チップの合計は変わらない
+                    let sum: f32 = v.seats.iter().map(|x| x.stack - x.start).sum();
+                    assert!(sum.abs() < 0.05, "{sum}");
+                }
+                n
+            })
+            .collect();
+        let sum = got.iter().fold([0; 3], |a, b| std::array::from_fn(|i| a[i] + b[i]));
+        assert!(sum[0] > 60 && sum[1] > 15 && sum[2] > 5, "{sum:?}");
+    }
+
+    #[test]
+    fn payouts_place_by_starting_stack() {
+        assert_eq!(place_out(3, 10.0, &[]), 4, "1 人で飛んだ時");
+        assert_eq!(place_out(3, 10.0, &[25.0]), 5, "多く持っていた人も一緒に飛んだら、その下");
+        assert_eq!(place_out(3, 10.0, &[4.0]), 4, "少なかった人よりは上");
+        assert_eq!(place_out(1, 8.0, &[20.0, 3.0, 0.0]), 3, "前から空いている席 (0) は数えない");
+    }
+
     #[test]
     #[ignore]
     fn print_scores() {
@@ -3293,7 +3494,7 @@ mod tests {
         for (seed, format) in [(3, Format::Ring), (4, Format::Sng), (5, Format::Mtt)] {
             let mut s = Session::new(Rules { skip_easy: true, ..rules(format) }, seed).unwrap();
             s.time_scale = 0.01;
-            for _ in 0..6 {
+            for _ in 0..8 {
                 let mut v = s.next_hand().unwrap();
                 while v.decision.is_some() {
                     let (steps, before) = (s.steps(), v.records.len());
@@ -3561,16 +3762,10 @@ mod tests {
                 let (had, crowded) = (v.records.len(), d.callers > 0);
                 v = s.act(a).unwrap();
                 steps += 1;
-                if crowded {
-                    // 先にコールした人がいるプリフロップは、採点せずに目安の勝率だけを残す
-                    let x = v.loose.last().unwrap();
-                    assert!(v.records.len() == had && x.why == "callers" && x.players > 2 && x.equity.is_some_and(|e| (0.0..=1.0).contains(&e)), "{x:?}");
-                    if v.result.is_none() {
-                        hidden(&v, &s);
-                    }
-                    continue;
-                }
+                // 先にコールした人がいるプリフロップも、見積もりで採点する
+                assert!(!crowded || v.records.len() == had + 1);
                 let rec = v.records.last().unwrap();
+                assert!(!crowded || rec.facts.party);
                 assert!(rec.prompt.contains("理由の検証") && rec.checks.len() >= 2 && !rec.prompt.contains("NaN"));
                 facts_add_up(rec);
                 if v.result.is_none() {
@@ -3844,6 +4039,62 @@ mod tests {
             println!("{level}: {n} 場面、目安 {a:.3}、実際の手に対して {b:.3}");
             assert!((a - b).abs() < slack, "{level} {a} {b}");
         }
+    }
+
+    /// 先にコールした人がいる場面を、どの形式でも採点する。採点は見積もりと食い違わず、すぐ終わる
+    #[test]
+    fn crowded_preflop_spots_are_graded() {
+        use rayon::prelude::*;
+        let (mut all, mut slow): (std::collections::BTreeMap<&str, usize>, u128) = Default::default();
+        let got: Vec<Vec<(&str, u128)>> = (0..24u64)
+            .into_par_iter()
+            .map(|seed| {
+                let format = [Format::Ring, Format::Sng, Format::Mtt][seed as usize % 3];
+                let limp = seed % 2 == 0;
+                let r = Rules { opponent: ["novice", "upper"][seed as usize / 2 % 2].into(), multiway: true, skip_easy: false, target: 5.0, open: if limp { 1.0 } else { 2.5 }, raise: 2.5, ..rules(format) };
+                let mut s = Session::new(r, seed + 40).unwrap();
+                s.time_scale = 0.0;
+                let mut rng = Rng::new(seed);
+                let mut out = vec![];
+                for _ in 0..20 {
+                    let mut v = s.next_hand().unwrap();
+                    while let Some(d) = v.decision.clone() {
+                        let crowd = v.street == "preflop" && d.callers > 0;
+                        let a = if v.street == "preflop" { rng.below(d.actions.len()) } else { 0 };
+                        if !crowd {
+                            v = s.act(a).unwrap();
+                            continue;
+                        }
+                        let h = s.hand.as_ref().unwrap();
+                        let g = h.party.clone().expect("見積もれる");
+                        let t = std::time::Instant::now();
+                        let Some(Turn::Pre(ci)) = &h.turn else { panic!() };
+                        std::hint::black_box(h.reckon(&h.pre, *ci));
+                        let ms = t.elapsed().as_millis();
+                        let k = class_of(h.cards[h.hero][0], h.cards[h.hero][1]);
+                        assert!(g.ev.iter().chain(&g.err).all(|x| x.is_finite()) && g.equity.iter().all(|e| (0.0..=1.0).contains(e)));
+                        let n = v.records.len();
+                        v = s.act(a).unwrap();
+                        let r = &v.records[n];
+                        let best = g.best(k);
+                        let gap = g.ev[best * 169 + k] - g.ev[r.chosen * 169 + k];
+                        assert!(r.facts.party && (r.loss == 0.0 || (r.loss - gap).abs() < 1e-3 && gap >= g.margin(k, r.chosen, best)), "{} {gap}", r.loss);
+                        assert!(r.prompt.contains("直接見積もった値") && r.checks.iter().any(|c| c.id == "clear_best"));
+                        out.push((r.grade, ms));
+                    }
+                    if v.finished {
+                        break;
+                    }
+                }
+                out
+            })
+            .collect();
+        for (g, ms) in got.into_iter().flatten() {
+            *all.entry(g).or_default() += 1;
+            slow = slow.max(ms);
+        }
+        println!("{all:?} 一番長い計算 {slow}ms");
+        assert!(all.values().sum::<usize>() > 60);
     }
 
     /// 短いスタックで、先にコールした人が全額になっていても、チップの総量が保たれて最後まで進む

@@ -2,10 +2,13 @@
    理由の文は、計算側が数値で確かめたこと (checks と facts) が成り立つ時だけ作る。
    1 つに絞れない時は、作り話で埋めずに「絞れない」と書く */
 import { num, pct, two, SEATS, actionLabel, bestOf, optionsOf, cls, className, kindName } from './common.js';
+import { danger } from './board.js';
 
 const RANK = 'AKQJT98765432';
 export const kindOf = (a) => (['bet', 'raise', 'allin'].includes(a) ? 'hit' : a === 'limp' ? 'limp' : a);
 const p0 = (x) => pct(x, 0);
+/** 損がポットに占める割合。採点の境目 (2・6・15%) に近い所は、丸めると別の採点に見えるので小数 1 桁まで書く */
+export const ofPot = (x) => { const edge = [0.02, 0.06, 0.15].find((e) => x < e && pct(x) === pct(e)); return x >= 0.995 ? `${num(x)} 倍` : edge ? pct(edge - 0.001) : x < 0.2 ? pct(x) : p0(x); };
 /** 比べる 2 つの割合。丸めて同じ数字になる時だけ、小数 1 桁まで書く */
 export const duo = (x, y) => (p0(x) === p0(y) && Math.abs(x - y) > 5e-4 ? [pct(x), pct(y)] : [p0(x), p0(y)]);
 const same = (a, b) => a === b || (a.action === b.action && Math.abs(a.amount - b.amount) < 0.005);
@@ -19,8 +22,14 @@ export function right(r) {
   // 自分で決めた額が並んだ時は、それを先頭にする。それ以外は、均衡でよく使う順
   return ok.sort((x, y) => (y.freq ?? 2) - (x.freq ?? 2));
 }
+/** 見積もりの誤差に入っていて、正解とも間違いとも言えない手 (先にコールした人がいるプリフロップだけ) */
+export function blurred(r) {
+  if (!r.facts?.party) return [];
+  const ok = right(r), top = bestOf(r).ev;
+  return optionsOf(r).filter((c) => !ok.some((q) => same(q, c)) && top - c.ev < r.facts.margin && !same(c, r.choices[r.chosen]));
+}
 /** 「正解」の欄に書く言葉 */
-export const answer = (r, f = num) => right(r).slice(0, 2).map((c) => actionLabel(c.action, c.amount, f)).join(' か ');
+export const answer = (r, f = num) => { const v = right(r).map((c) => actionLabel(c.action, c.amount, f)); return v.slice(0, 2).join(' か ') + (v.length > 2 ? ` (ほか ${v.length - 2} つも同じ)` : ''); };
 
 const WHEN = { vs_open: 'オープン', vs_limp: 'リンプ', vs_iso: 'レイズ', vs_jam: 'オールイン', vs_3bet: '3ベット', vs_4bet: '4ベット', vs_5bet: '5ベット' };
 
@@ -29,7 +38,7 @@ export function brief(r, f = num) {
   const x = r.facts || {}, many = x.rivals?.length || 1, pre = r.street === 'preflop', ch = r.choices, chosen = ch[r.chosen];
   const label = (c) => actionLabel(c.action, c.amount, f), at = (c) => apart(label(c)), ok = right(r), b = bestOf(r);
   const mine = ok.some((c) => same(c, chosen)) || r.loss < 0.005, pot = Math.max(1, r.pot), share = r.loss / pot;
-  const out = { ok, mine, head: '', cost: '', why: [], show: null, next: [] };
+  const out = { ok, mine, head: '', cost: '', why: [], show: null, next: [] }, near = blurred(r);
 
   // ---- 結論と、損の大きさ
   if (r.grade === 'unsure') {
@@ -43,13 +52,13 @@ export function brief(r, f = num) {
   } else if (mine && r.loss < 0.005) {
     const others = ok.filter((c) => !same(c, chosen));
     out.head = `${at(chosen)}は正解です`;
-    out.cost = others.length ? `${others.slice(0, 2).map(label).join(' や ')} でも、価値はほぼ同じです。どれを選んでも損はありません。` : '';
+    out.cost = others.length ? `${others.slice(0, 2).map(label).join(' や ')} でも、価値はほぼ同じです。どれを選んでも損はありません。` : near.length ? `${apart(near.slice(0, 2).map(label).join(" や "))}との差は、見積もりの誤差 (${two(x.margin)}BB) より小さいので、そちらを選んでも間違いとは言えません。` : '';
   } else if (['best', 'good'].includes(r.grade)) {
     out.head = `${at(chosen)}で、ほぼ正解です`;
-    out.cost = `一番良い ${at(b)}との差は ${two(r.loss)}BB (ポットの ${share < 0.01 ? pct(share) : p0(share)}) で、気にしなくてよい大きさです。`;
+    out.cost = `一番良い ${at(b)}との差は ${two(r.loss)}BB (ポットの ${ofPot(share)}) で、気にしなくてよい大きさです。`;
   } else {
     out.head = `${label(chosen)} → 正解は ${answer(r, f)}`;
-    out.cost = `1 回あたり、平均で ${two(r.loss)}BB (ポットの ${share < 1 ? p0(share) : num(share) + ' 倍'}) の損です。` + (r.loss > 10 ? '' : r.prize ? `賞金総額の約 ${pct(r.loss / r.prize, r.loss / r.prize < 0.001 ? 2 : 1)} にあたります。` : `同じ選択を 100 回続けると、約 ${num(r.loss * 100, 0)}BB の差になります。`);
+    out.cost = `1 回あたり、平均で ${two(r.loss)}BB (ポットの ${ofPot(share)}) の損です。` + (r.loss > 10 ? '' : r.prize ? `賞金総額の約 ${pct(r.loss / r.prize, r.loss / r.prize < 0.001 ? 2 : 1)} にあたります。` : `同じ選択を 100 回続けると、約 ${num(r.loss * 100, 0)}BB の差になります。`);
   }
 
   // ---- 比べる 2 つ。良い手 g と、それに劣る手 l
@@ -70,24 +79,26 @@ export function brief(r, f = num) {
   const hand = pre ? className(c169) + ' ' : x.kind ? `この手 (${kindName(x.kind)}${twin && /ペア$/.test(x.kind) && x.kind !== 'ツーペア' ? '。ボードのペアと合わせてツーペア' : ''}) ` : 'この手';
   // 後ろにまだ動いていない人がいるか
   const after = pre && ['vs_open', 'vs_limp', 'vs_jam'].includes(r.situation) && r.pos < 5;
-  const later = pre ? `フロップ以降に打たれて降ろされること${after ? 'や、後ろの人の参加' : ''}がある` : 'この後も打たれて、勝つ前に降ろされたり、負けている時に多く払ったりする';
+  // 受けた後にチップがほとんど残らないなら、「後で打たれて降ろされる」は理由にならない
+  const [jam, take] = ['allin', 'call'].map((n) => ch.find((c) => c.action === n)), short = pre && jam && take && jam.amount - take.amount < r.pot * 0.5;
+  const later = short ? (after ? '後ろの人が、まだ参加してくることがある' : '残りのチップが少なく、後のベットで取れる分がほとんどない') : pre ? `フロップ以降に打たれて降ろされること${after ? 'や、後ろの人の参加' : ''}がある` : 'この後も打たれて、勝つ前に降ろされたり、負けている時に多く払ったりする';
   // 打ち方の種類が違うのに、価値が同じ手
-  const twins = mine ? others.map(find).filter((i) => i >= 0 && i !== r.chosen && kindOf(ch[i].action) !== kindOf(chosen.action)) : [];
+  const twins = mine ? [...others, ...near].map(find).filter((i) => i >= 0 && i !== r.chosen && kindOf(ch[i].action) !== kindOf(chosen.action)) : [];
   const peer = twins.find((i) => ['fold', 'call'].includes(ch[i].action) && ['fold', 'call'].includes(chosen.action)) ?? twins[0];
   const about = { x, many, pre, hand, at, f, later };
   if (peer !== undefined) {
     even(r, out, { a: r.chosen, b: peer, ...about });
-    const bad = worse.find((i) => lossOf(i) >= 0.02 && ![chosen, ...ok].some((c) => kindOf(c.action) === kindOf(ch[i].action)));
+    const bad = worse.find((i) => lossOf(i) >= 0.02 && ![chosen, ...ok, ...near].some((c) => kindOf(c.action) === kindOf(ch[i].action)));
     if (bad !== undefined) out.why.push(`避けたいのは${at(ch[bad])}で、平均で ${two(lossOf(bad))}BB 損です。`);
-  } else if (g >= 0 && l >= 0 && g !== l) story(r, out, { g, l, ...about, gap: Math.max(0, lossOf(l) - lossOf(g)) });
+  } else if (g >= 0 && l >= 0 && g !== l) story(r, out, { g, l, ...about, gap: Math.max(0, lossOf(l) - lossOf(g)), lossOf });
   else if (g >= 0 && l < 0) out.why.push('どの選択肢も、価値がほとんど変わらない場面です。');
   // 自分で決めた額が良くない時。普段の額とは別に解いているので、額どうしの細かい比べ方はしない
-  else if (g < 0) out.why.push(`打つ額の違いだけの差です。${at(b)}にすると、平均で ${two(r.loss)}BB 良くなります。`);
+  else if (g < 0) amount(r, out, { b, ...about });
   // 何人もが順に答える時、1 人の答え方だけを図にすると「全員が降りる割合」と食い違って見える
   if (r.checks.some((c) => c.id === 'all_fold' && c.action === out.show)) out.show = null;
 
   const top = Math.max(...r.range, 1e-6);
-  if (r.range[c169] / top < 0.005 && !(pre && r.situation === 'rfi')) out.why.push(`なお、${className(c169)} は、均衡ではここまでの打ち方をほとんどしない手です。前の判断に損が出ていれば、そこを直すのが先です。`);
+  if (r.range[c169] / top < 0.005 && !(pre && r.situation === 'rfi')) out.why.push(`なお、${className(c169)} は、均衡ではもっと前に別の行動を選ぶので、この場面まで来ることがほとんどない手です。前の判断に損が出ていれば、そこを直すのが先です。`);
   next(r, out, { x, many, pre, hand, label, at });
   return out;
 }
@@ -102,15 +113,45 @@ function facts(r, x, many) {
   const called = (a) => chk('value', a)?.values[0] ?? rep(a)?.called ?? null;
   const who = (a) => (folds(a)?.all || many > 1 ? '全員' : '相手');
   const odds = r.checks.find((c) => c.id === 'odds'), eq = odds?.values[0] ?? x.equity;
-  return { chk, folds, called, who, odds, eq, win: many > 1 ? `残っている ${many} 人全員に勝つ割合` : '勝率' };
+  const rake = odds?.values[3] > 0.002 ? ' (レーキ込み)' : '';
+  // 打った額を受けてくる手の内訳。何人かが順に答える時は、受ける割合で重みを付けて合わせる
+  const takers = (a) => {
+    const sum = {}; let all = 0;
+    for (const q of (x.replies || []).filter((q) => q.action === a && q.callers?.length)) { const w = 1 - (q.mix.find((m) => m[0] === 'fold')?.[2] ?? 0); all += w; q.callers.forEach(([n, p]) => { sum[n] = (sum[n] || 0) + p * w; }); }
+    return all > 1e-6 ? Object.entries(sum).map(([n, p]) => [n, p / all]).sort((p, q) => q[1] - p[1]) : null;
+  };
+  return { chk, folds, called, who, odds, eq, rake, takers, win: many > 1 ? `残っている ${many} 人全員に勝つ割合` : '勝率' };
+}
+
+/** 自分で決めた額 (またはリンプ) より、普段の額 b のほうが良い理由。額ごとに別に解いているので、選んだ額で何が起きるかだけを書く */
+function amount(r, out, { b, x, many, at }) {
+  const a = r.chosen, A = r.choices[a], { chk, folds, called, who } = facts(r, x, many), say = (...t) => out.why.push(t.filter(Boolean).join('')), w = folds(a), z = called(a), end = `${at(b)}にすると、平均で ${two(r.loss)}BB 良くなります。`;
+  if (kindOf(A.action) === 'limp') {
+    const q = chk('limp_quiet', a);
+    return say('コールだけの参加 (リンプ) では、その場で全員が降りてポットを取れることがありません。', q && `だれにもレイズされずにフロップを見られる割合も ${p0(q.values[0])} です。`, end);
+  }
+  if (!w) return say(z != null && `${at(A)}を受けてくる手への勝率は ${p0(z)} です。`, end);
+  const [p, q] = duo(w.x, w.y), big = A.amount > b.amount;
+  say(`${at(A)}に${who(a)}が降りる割合は ${p} (降ろすだけで得になる境目は ${q})${z != null ? `、受けられた時の勝率は ${p0(z)}` : ''} です。`);
+  if (big && z != null && z < 0.5) say('額が大きすぎると、弱い手は降りて、自分より強い手だけが受けてきます。', end);
+  else if (big && w.x > 0.6 && x.equity > 0.6) say('勝っている手なのに、ほとんどの相手が降りてしまい、チップをもらえません。', end);
+  else say(end);
+  if (many < 2) out.show = a;
+}
+/** 次の 1 枚でフラッシュになる手か (フロップとターンだけ)。なる割合を返す */
+function flush(r) {
+  if (![3, 4].includes(r.board.length)) return null;
+  for (const s of [0, 1, 2, 3]) if (r.cards.some((c) => c % 4 === s) && [...r.cards, ...r.board].filter((c) => c % 4 === s).length === 4) return 9 / (50 - r.board.length);
+  return null;
 }
 
 /** 選んだ手 a と、価値がほぼ同じ手 b。どちらでもよい訳を、数字を並べて見せる */
 function even(r, out, { a, b, x, many, hand, at, later }) {
-  const { folds, called, who, odds, win, chk } = facts(r, x, many), A = r.choices[a], B = r.choices[b], kinds = [A, B].map((c) => kindOf(c.action)), say = (...t) => out.why.push(t.filter(Boolean).join(''));
+  const { folds, called, who, odds, win, chk, rake } = facts(r, x, many), A = r.choices[a], B = r.choices[b], kinds = [A, B].map((c) => kindOf(c.action)), say = (...t) => out.why.push(t.filter(Boolean).join(''));
   const tie = `${at(A)}と ${at(B)}は、ほぼ同じ価値です。`;
+  if (r.street === 'preflop' && kinds.includes('fold')) say(`${hand}は、${r.situation === 'rfi' ? 'この席で参加するかどうか' : '続けるかどうか'}の境目にある手です。少し強い手なら参加し、少し弱い手なら降ります。`);
   if (kinds.includes('fold') && kinds.includes('call') && odds) {
-    const [p, q] = duo(odds.values[0], odds.values[1]), n = `コールに必要な勝率は ${q}、${hand}の${win}は ${p} です。`;
+    const [p, q] = duo(odds.values[0], odds.values[1]), n = `コールに必要な勝率は ${q}${rake}、${hand}の${win}は ${p} です。`;
     if (odds.verdict === 'unclear') say(n, 'ほぼ同じなので、コールしても降りても、損得は変わりません。');
     else if (r.street === 'river') say(n, tie);
     else if (odds.verdict === 'supported') say(n, `勝率は足りていますが、${later}ので、差し引きでは降りるのとほぼ同じ価値になります。`);
@@ -121,7 +162,8 @@ function even(r, out, { a, b, x, many, hand, at, later }) {
   const w = h >= 0 && folds(h), z = h >= 0 ? called(h) : null;
   if (w) {
     const [p, q] = duo(w.x, w.y);
-    if (w.v === 'supported') say(`${at(H)}に${who(h)}が ${p} 降りるので、打っても元は取れます (境目は ${q})。ただ、${at(O)}でも同じくらい取れるので、どちらを選んでも変わりません。`);
+    if (z != null && z > 0.52) say(`${at(H)}を受けてくる手にも ${p0(z)} の割合で勝てます。ただ、${at(O)}でも同じくらい取れるので、どちらを選んでも変わりません。`);
+    else if (w.v === 'supported') say(`${at(H)}に${who(h)}が ${p} 降りるので、打っても元は取れます (境目は ${q})。ただ、${at(O)}でも同じくらい取れるので、どちらを選んでも変わりません。`);
     else say(`${at(H)}に${who(h)}が降りる割合は ${p} (降ろすだけで得になる境目は ${q})${z != null ? `、受けられた時の勝率は ${p0(z)}` : ''} です。差し引きすると、${at(O)}とほぼ同じ価値になります。`);
     if (many < 2) out.show = h;
     return;
@@ -131,11 +173,16 @@ function even(r, out, { a, b, x, many, hand, at, later }) {
 }
 
 /** 良い手 g が、劣る手 l より良い理由。成り立つと確かめた数字だけで書く。gap は、選択肢の表に出す差と同じ */
-function story(r, out, { g, l, x, many, pre, hand, at, later, gap }) {
+function story(r, out, { g, l, x, many, pre, hand, at, later, gap, lossOf }) {
   const ch = r.choices, G = ch[g], L = ch[l], [kg, kl] = [kindOf(G.action), kindOf(L.action)], river = r.street === 'river';
-  const { chk, folds, called, who, odds, eq, win } = facts(r, x, many), bb = two(gap), say = (...t) => out.why.push(t.filter(Boolean).join('')), behind = 5 - r.pos;
+  const { chk, folds, called, who, odds, eq, win, rake, takers } = facts(r, x, many), bb = two(gap), say = (...t) => out.why.push(t.filter(Boolean).join('')), behind = 5 - r.pos;
+  const folded = ch.findIndex((c) => c.action === 'fold'), pays = (i) => folded >= 0 && lossOf(i) < lossOf(folded) - 0.005; // 降りるより得か
   const flat = gap < 0.02, vague = () => say(flat ? `${at(G)}と ${at(L)}は、ほぼ同じ価値です。` : `計算では ${at(G)}のほうが平均で ${bb}BB 良いのですが、1 つに絞れる理由は、数字では見つかりませんでした。`);
   const seen = () => { const v = (x.foe_parts || []).slice().sort((p, q) => q[1] - p[1]).filter((q) => q[1] >= 0.1).slice(0, 2); if (!pre && v.length && many < 2) say(`相手がここで持っている手で多いのは、${v.map(([n, w]) => `${kindName(n)} (${p0(w)})`).join(' と ')} です。`); };
+
+  // ボードを見れば気づける「自分に勝っている手」と、実際に多い手。役ができている時だけ書く
+  const loses = (parts) => { if (pre || !/(ペア|トリップス|ストレート|フラッシュ|フルハウス)$/.test(x.kind || '')) return; const v = danger(r.cards, r.board, parts); if (v.length) say(v.join('。'), '。'); };
+  const most = (parts) => { const v = (parts || []).filter((q) => q[1] >= 0.15).slice(0, 2); if (!pre && v.length) say(`受けてくる手で多いのは、${v.map(([n, w]) => `${kindName(n)} (${p0(w)})`).join(' と ')} です。`); };
 
   if (kg === 'hit' && kl === 'hit') {
     const [a, b] = [folds(g), folds(l)], [p, q] = [called(g), called(l)], bigger = G.amount > L.amount;
@@ -167,22 +214,24 @@ function story(r, out, { g, l, x, many, pre, hand, at, later, gap }) {
     } else if (!strong && a && G.ev > -0.05) {
       const [p, q] = duo(a.x, a.y), close = a.v === 'unclear' || p === q, short = close ? `、それだけで得になる境目 (${q}) とほぼ同じです` : `、それだけで得になる境目 (${q}) には届きません`, plus = G.ev > 0.005 ? '平均ではプラスになります' : '損得はほぼなくなります';
       out.show = g;
+      if (kl === 'check' && !flat && z != null && z < 0.05) return say(`受けられるとほとんど負けるので、相手を降ろせる分だけが利益です。${at(G)}に${who(g)}が降りる割合は ${p} で${short}。`, bluff?.verdict === 'supported' && `降ろせる手は、今はあなたに平均で ${p0(bluff.values[0])} の割合で勝っている手です。`, `チェックして負けるより、平均で ${bb}BB 多く残ります。`);
       if (kl === 'check' && !flat) return say(`${at(G)}に${who(g)}が降りる割合は ${p} で${short}。${z != null ? `受けられた時の勝率も ${p0(z)} なので、` : ''}理由は 1 つに絞れません。ただ、降ろせる分と、受けられても勝てる分を合わせると、チェックより平均で ${bb}BB 多く取れます。`);
       say(`${at(G)}に${who(g)}が降りる割合は ${p} で${short}。${z != null ? `${close ? '' : 'それでも、'}受けられた時に ${p0(z)} 勝つ分を合わせると、${plus}。` : `それでも、参加された後に勝つ分を合わせると、${plus}。`}`);
     } else if (!strong) return vague();
+    if (!strong && flush(r)) say(`受けられても、次の 1 枚でフラッシュになる目が約 ${p0(flush(r))} 残っています。`);
     if (flat) return say(`${at(L)}とは、ほぼ同じ価値です。`);
     if (kl === 'fold') say(`降りると、平均で ${bb}BB を手放すことになります。`);
     else if (kl === 'limp') say(`コールだけの参加 (リンプ) では、その場で全員が降りてポットを取れることがありません。その差が、平均で ${bb}BB です。`);
-    else if (kl === 'call') say(L.ev > 0.005 ? `コールでも降りるよりは得ですが、平均で ${bb}BB を取り逃します。` : `コールより、平均で ${bb}BB 良くなります。`);
+    else if (kl === 'call') say(pays(l) ? `コールでも降りるよりは得ですが、平均で ${bb}BB を取り逃します。` : `コールより、平均で ${bb}BB 良くなります。`);
     else if (kl === 'check') say(`チェックより、平均で ${bb}BB 多く取れます。`);
     return;
   }
   if (kg === 'fold' && kl === 'call' || kg === 'call' && kl === 'fold') {
     if (!odds) return vague();
     const [p, q] = duo(odds.values[0], odds.values[1]), up = kg === 'call';
-    if (up && odds.verdict === 'supported') say(`コールに必要な勝率は ${q} で、${hand}の${win}は ${p} あります。${flat ? '' : `降りると、平均で ${bb}BB を手放すことになります。`}`);
-    else if (up) say(`コールに必要な勝率は ${q}、${hand}の${win}は ${p} です。勝率だけでは決められませんが、${river ? '' : 'この後のベットで取れる分も含めると、'}コールのほうが平均で ${bb}BB 良くなります。`);
-    else if (odds.verdict === 'refuted') say(`コールに必要な勝率は ${q} ですが、${hand}の${win}は ${p} しかありません。${flat ? '' : `コールは、平均で ${bb}BB の損です。`}`);
+    if (up && odds.verdict === 'supported') say(`コールに必要な勝率は ${q}${rake} で、${hand}の${win}は ${p} あります。${flat ? '' : `降りると、平均で ${bb}BB を手放すことになります。`}`);
+    else if (up) say(`コールに必要な勝率は ${q}${rake}、${hand}の${win}は ${p} です。勝率だけでは決められませんが、${river ? '' : 'この後のベットで取れる分も含めると、'}コールのほうが平均で ${bb}BB 良くなります。${flush(r) ? `次の 1 枚でフラッシュになる目も、約 ${p0(flush(r))} あります。` : ''}`);
+    else if (odds.verdict === 'refuted') say(`コールに必要な勝率は ${q}${rake} ですが、${hand}の${win}は ${p} しかありません。${flat ? '' : `コールは、平均で ${bb}BB の損です。`}`), loses(many < 2 ? x.foe_parts : null);
     else if (r.prize) say(`チップの計算では、必要な勝率 ${q} に対して ${p} あります。ただ、飛ぶと賞金の望みがなくなるので、賞金で考えるとコールは平均で ${bb}BB の損です。`);
     else if (river) { if (odds.verdict !== 'unclear') return vague(); say(`${win}は ${p} で、必要な ${q} とほぼ同じです。わずかな差で、${at(G)}のほうが平均で ${bb}BB 良くなります。`); }
     else say(`${win}は ${p} で、必要な ${q} に${odds.verdict === 'supported' ? '足りています' : 'ほぼ並んでいます'}。それでも、${later}ので、勝率どおりにはポットを取れません。コールは平均で ${bb}BB の損です。`);
@@ -195,14 +244,18 @@ function story(r, out, { g, l, x, many, pre, hand, at, later, gap }) {
       say(`後ろにまだ ${behind} 人います。`, b && `${at(L)}に全員が降りる割合は ${p}${b.v === 'supported' ? ' です。' : ` で、それだけで得になる境目 (${q}) に届きません。`}`, flat ? '' : L.ev < -0.005 ? `${hand}は参加された後に勝てる分が少なく、${at(G)}より平均で ${bb}BB 悪くなります。` : `${at(L)}でも得ですが、${at(G)}のほうが平均で ${bb}BB 良くなります。`);
       return;
     }
-    if (weak) say(`${at(L)}を受けてくる手への勝率は ${p0(z)} です。攻めると、自分より強い手${z < 0.3 ? 'ばかりが' : 'のほうが多く'}残ります。`);
+    if (weak) say(`${at(L)}を受けてくる手への勝率は ${p0(z)} です。攻めると、自分より強い手${z < 0.3 ? 'ばかりが' : 'のほうが多く'}残ります。`), loses(takers(l)), most(takers(l));
     else if (none) say(`${at(L)}には、相手はほとんどコールしません。弱い手からチップを取れません。`);
     const to = weak || none ? '' : `${at(L)}に`;
-    if (b && b.v === 'supported') say(`${to}${who(l)}が ${p} 降りるので、打っても元は取れます (境目は ${q})。${flat ? `${at(G)}とは、ほぼ同じ価値です。` : `ただ、${kg === 'check' ? 'チェック' : kg === 'call' ? 'コール' : '降りる'}のほうが、平均で ${bb}BB 多く残ります。`}`);
+    const beat = z != null && z > 0.52;
+    if (b && beat) say(`${at(L)}を受けてくる手にも ${p0(z)} の割合で勝てます。${flat ? `${at(G)}とは、ほぼ同じ価値です。` : `ただ、${who(l)}が ${p} 降りてしまい、${kg === 'check' ? 'チェックで相手の手を残しておく' : kg === 'call' ? 'コールする' : '降りる'}ほうが、平均で ${bb}BB 良くなります。`}`);
+    else if (b && b.v === 'supported') say(`${to}${who(l)}が ${p} 降りるので、打っても元は取れます (境目は ${q})。${flat ? `${at(G)}とは、ほぼ同じ価値です。` : `ただ、${kg === 'check' ? 'チェック' : kg === 'call' ? 'コール' : 'フォールド'}のほうが、平均で ${bb}BB 多く残ります。`}`);
     else if (b && b.v === 'refuted') say(`${to}${who(l)}が降りる割合${weak || none ? 'も' : 'は'} ${p} で、降ろすだけで得になる境目 (${q}) に届きません。`);
-    if (kg === 'call' && eq != null) say(`コールなら弱い手も相手に残るので、${win}は ${p0(eq)} あります。`);
+    else if (b) say(`${to}${who(l)}が降りる割合は ${p} で、降ろすだけで得になる境目 (${q}) とほぼ同じです。${flat ? '' : `差し引きでは、${kg === 'check' ? 'チェック' : kg === 'call' ? 'コール' : 'フォールド'}のほうが、平均で ${bb}BB 良くなります。`}`);
+    if (kg === 'check' && b?.v === 'supported' && !weak && !flat && many < 2 && eq != null && z != null && z < 0.55 && eq - z > 0.05) say(`今の勝率は ${p0(eq)} ですが、受けてくる手に対しては ${p0(z)} に下がります。弱い手を降ろすより、残しておくほうが得になる手です。`);
+    if (kg === 'call' && eq != null) say(`コールなら弱い手も相手に残るので、${win}は ${p0(eq)} あります${odds && eq > odds.values[1] ? ` (コールに必要なのは ${p0(odds.values[1])}${rake ? '、レーキ込み' : ''})` : ''}。`);
     if (!out.why.length) vague();
-    else if (!weak && !none && b?.v !== 'supported') say(flat ? `${at(G)}とは、ほぼ同じ価値です。` : `計算では、${at(L)}より平均で ${bb}BB 良くなります。`);
+    else if (!weak && !none && !(b && beat) && !['supported', 'unclear'].includes(b?.v)) say(flat ? `${at(G)}とは、ほぼ同じ価値です。` : `計算では、${at(L)}より平均で ${bb}BB 良くなります。`);
     if (b && !b.all && many < 2) out.show = l;
     return;
   }
@@ -212,7 +265,7 @@ function story(r, out, { g, l, x, many, pre, hand, at, later, gap }) {
   }
   if (kg === 'limp') {
     const q = r.checks.find((c) => c.id === 'limp_quiet');
-    return say(q && `だれにもレイズされずにフロップを見られる割合は ${p0(q.values[0])} です。`, flat ? `${at(L)}とは、ほぼ同じ価値です。` : `安く参加するほうが、平均で ${bb}BB 良くなります。`);
+    return say(q && `だれにもレイズされずにフロップを見られる割合は ${p0(q.values[0])} です。`, flat ? `${at(L)}とは、ほぼ同じ価値です。` : kl === 'fold' ? `降りるより、平均で ${bb}BB 良くなります。` : `安く参加するほうが、${at(L)}より平均で ${bb}BB 良くなります。`);
   }
   vague();
 }
@@ -224,7 +277,7 @@ function next(r, out, { x, pre, label }) {
   const names = r.choices.map((c) => kindOf(c.action)), too = others.slice(0, 2).map(label).join(' や ');
   if (pre) {
     const c = cls(...r.cards), [row, col] = [Math.floor(c / 13), c % 13], [hi, lo] = [Math.min(row, col), Math.max(row, col)], pair = row === col, suited = row < col;
-    const who = SEATS[r.pos], foe = SEATS[r.versus], lead = r.situation === 'rfi' ? `${who} で、まだ誰も参加していない時` : `${foe} の${WHEN[r.situation] || 'レイズ'}に、${who} で答える時`;
+    const who = SEATS[r.pos], foe = SEATS[r.versus], lead = r.situation === 'rfi' ? `${who} で、まだ誰も参加していない時` : `${foe} の${WHEN[r.situation] || 'レイズ'}に${x.party ? 'ほかの人もコールした後、' : '、'}${who} で答える時`;
     const say = free ? `今回と同じ${act(pick)}で構いません。${apart(too)}でも損はありません` : either ? `${ok.slice(0, 2).map(label).join(' か ')}。迷ったら${act(pick)}で構いません` : label(pick) + (type === 'limp' ? ' (コールだけの参加)' : '');
     out.next.push(`${lead}の ${className(c)} は、${say}。`);
     // 同じ仲間 (ペア、上の数字が同じスーテッド / オフスート) で、同じ打ち方をする範囲
@@ -236,27 +289,27 @@ function next(r, out, { x, pre, label }) {
     if (type === 'fold') {
       const v = list.map((q) => w(q, 'fold') < 0.5), n = v.indexOf(false) < 0 ? v.length : v.indexOf(false), rest = v.slice(n).some(Boolean);
       if (own >= 0 && !v[own] && n === 0 && !rest && list.length > 1) out.next.push(`${name}に、${stay}手はありません。`);
-      else if (own >= 0 && !v[own] && n > 0 && !rest) out.next.push(n === 1 ? `${name}で${stay}のは、${className(list[0])} だけです。` : `${name}で${stay}のは、${className(list[n - 1])} から上です。`);
+      else if (own >= 0 && !v[own] && n > 0 && !rest) out.next.push(n === 1 ? `${name}の中で${stay}のは、${className(list[0])} だけです。` : `${name}の中で${stay}のは、${className(list[n - 1])} 以上です。`);
     } else if (own >= 0 && w(c, type) >= 0.5) {
       let [i, j] = [own, own];
       while (i > 0 && w(list[i - 1], type) >= 0.5) i--;
       while (j < list.length - 1 && w(list[j + 1], type) >= 0.5) j++;
       const how = { hit: '自分から上げる', call: 'コールする', limp: 'コールで参加する', check: 'チェックする' }[type];
       // 一番強い手から続いていない範囲は、もっと強い手の打ち方と合わせて言わないと誤解を生む。コールだけは、強い手がレイズに回るので自然
-      if (j > i && (i === 0 || type === 'call')) out.next.push(i === 0 && j === list.length - 1 ? `${list.length === fam.length && pair ? 'ペア' : `${className(list[0])}〜${className(list.at(-1))} `}は、どれも${how}のが目安です。` : i === 0 ? `${name}で${how}のは、${className(list[j])} から上が目安です。` : `${name}で${how}のは、${className(list[j])} から ${className(list[i])} までが目安です (もっと強い手は、ほかの打ち方をします)。`);
+      if (j > i && (i === 0 || type === 'call')) out.next.push(i === 0 && j === list.length - 1 ? `${list.length === fam.length && pair ? 'ペア' : `${className(list[0])}〜${className(list.at(-1))} `}は、どれも${how}のが目安です。` : i === 0 ? `${name}の中では、${className(list[j])} 以上が、${how}目安です。` : `${name}で${how}のは、${className(list[j])} から ${className(list[i])} までが目安です (もっと強い手は、ほかの打ち方をします)。`);
     }
     return;
   }
-  const need = r.checks.find((c) => c.id === 'odds')?.values[1], size = need == null ? '' : need <= 0.255 ? '小さめの' : need >= 0.32 ? '大きめの' : '';
-  const lead = r.situation === 'facing' ? `${size}ベットを受けた時` : '自分から打てる時', k = x.kinds?.find((q) => q.own), word = { fold: 'フォールド', check: 'チェック', call: 'コール', hit: r.situation === 'facing' ? 'レイズ' : 'ベット' };
+  const need = r.checks.find((c) => c.id === 'odds')?.values[1], size = need == null ? 'ベットを受けた' : `コールに必要な勝率が約 ${p0(need)} の`, twin = r.board.some((c, i) => r.board.some((d, j) => j < i && c >> 2 === d >> 2));
+  const lead = r.situation === 'facing' ? `${size}時` : '自分から打てる時', k = x.kinds?.find((q) => q.own), word = { fold: 'フォールド', check: 'チェック', call: 'コール', hit: r.situation === 'facing' ? 'レイズ' : 'ベット' };
   if (free) out.next.push(`今回と同じ${act(pick)}で構いません。${apart(too)}でも損はありません。`);
   else if (either) out.next.push(`同じ場面なら、${ok.slice(0, 2).map(label).join(' か ')}。迷ったら${act(pick)}で構いません。`);
   if (!k || k.mine < 0.01) { if (!free && !either) out.next.push(`同じ場面なら、${label(pick)}。`); return; }
   const by = {};
   k.play.forEach((q, a) => { by[names[a]] = (by[names[a]] || 0) + q; });
-  const kind = kindName(k.name), [main, w] = Object.entries(by).sort((p, q) => q[1] - p[1])[0], own = by[type] || 0;
+  const kind = kindName(k.name) + (twin && /ペア$/.test(k.name) && k.name !== 'ツーペア' ? ' (ボードのペアと合わせてツーペア)' : ''), [main, w] = Object.entries(by).sort((p, q) => q[1] - p[1])[0], own = by[type] || 0;
   if (own >= 0.6) out.next.push(`このボードで${lead}の「${kind}」は、${word[type]}が基本です (「${kind}」全体の ${p0(own)})。`);
   else if (own >= 0.25) out.next.push(`このボードで${lead}の「${kind}」は、手によって打ち方が分かれます (${Object.entries(by).filter((q) => q[1] >= 0.05).sort((p, q) => q[1] - p[1]).map(([n, q]) => `${word[n]} ${p0(q)}`).join('、')})。${free || either ? '' : `この手は、${word[type]}の側です。`}`);
   else if (free) out.next.push(`このボードで${lead}の「${kind}」は、${word[main]}が多い種類です (${p0(w)})。この手は、${word[type]}でも損をしない数少ない手です。`);
-  else out.next.push(`${either ? '' : `この手は、${word[type]}。`}ただし「${kind}」全体では${word[main]}が多く (${p0(w)})、この手は例外です。種類でまとめて覚えず、上の理由で判断してください。`);
+  else out.next.push(`${either ? '' : `この手は、${label(pick)}。`}同じ「${kind}」でも、ほかの手は${word[main]}が${w > 0.9 ? 'ほとんど' : '多め'}なので、種類でまとめて覚えないでください。`);
 }

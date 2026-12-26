@@ -17,7 +17,7 @@ body.menu:has(#play.arena:not([hidden])) nav { display: flex; position: fixed; z
 .arena .tools { margin-left: auto; display: flex; gap: 6px; flex: none; }
 .arena kbd { font: 600 11px/1 Consolas, Menlo, monospace; border: 1px solid currentColor; border-radius: 3px; padding: 2px 5px; opacity: .55; margin-left: 7px; }
 .arena .floor { display: flex; min-height: 0; }
-.arena .drawer { width: min(440px, 44vw); overflow: auto; padding: 18px; background: var(--panel); border-left: 1px solid var(--line); flex: none; }
+.arena .drawer { width: clamp(340px, 36vw, 440px); overflow: auto; padding: 18px; background: var(--panel); border-left: 1px solid var(--line); flex: none; }
 .stagebox { flex: 1; min-width: 0; position: relative; overflow: hidden; }
 .stage { position: absolute; left: 0; top: 0; width: 1200px; height: 700px; transform-origin: 0 0; font-variant-numeric: tabular-nums; user-select: none; }
 .stage > div, .people > *, .fx > * { position: absolute; }
@@ -134,8 +134,8 @@ body.menu:has(#play.arena:not([hidden])) nav { display: flex; position: fixed; z
 /* 上げる額: つまみと数字の入力、その下に 1 回で打てる額 */
 .pad .slide { display: flex; align-items: center; gap: 9px; width: 100%; }
 .pad .slide input[type=range] { flex: 1; min-width: 0; margin: 0; height: 30px; } .pad .slide input[type=text] { width: 84px; text-align: right; font-weight: 700; font-size: 18px; padding: 4px 8px; }
-.pad .slide .mult { color: var(--dim); font-size: 14px; min-width: 38px; text-align: right; white-space: nowrap; }
-.pad .go.fire { flex: none; height: 40px; font-size: 16px; padding: 0 12px; min-width: 92px; }
+.pad .slide .mult { color: var(--dim); font-size: 14px; min-width: 58px; text-align: right; white-space: nowrap; }
+.pad .go.fire { flex: none; height: 40px; font-size: 16px; padding: 0 12px; min-width: 148px; }
 .pad .sizes { display: flex; gap: 7px; align-items: center; justify-content: flex-end; width: 100%; }
 .pad .size { flex: 1 1 0; min-width: 0; max-width: 108px; height: 60px; padding: 0 4px 7px; display: flex; flex-direction: column; align-items: center; justify-content: flex-end; line-height: 1.15; position: relative; }
 .pad .size small { font-size: 13px; white-space: nowrap; } .pad .size b { font-size: 20px; }
@@ -162,3 +162,6 @@ body.menu:has(#play.arena:not([hidden])) nav { display: flex; position: fixed; z
 .pad .sure { margin: 0; align-self: stretch; background: var(--panel); border: 1px solid var(--bad); border-radius: 8px; padding: 7px 12px; font-size: 14px; }
 .pad .size.armed { outline: 3px solid var(--bad); outline-offset: 1px; }
 .recap td, .recap th { white-space: nowrap; padding: 8px 5px; font-size: 13px; } .recap td:first-child { white-space: normal; } .recap .grade { font-size: 13px; }
+.pad .slide input[aria-invalid=true] { border-color: var(--bad); }
+.guide2 { border: 1px solid var(--line); border-radius: 8px; padding: 10px 14px; margin: 0 0 14px; font-size: 13px; line-height: 1.7; } .guide2 summary { cursor: pointer; font-weight: 600; }
+.guide2 p { display: grid; grid-template-columns: 7.5em 1fr; gap: 10px; margin: 8px 0 0; } .guide2 p b { font-weight: 600; } .guide2 p span { color: var(--dim); }

@@ -28,6 +28,8 @@ export const num = (x, d = 1) => round(x, d).replace(/\.0$/, '');
 export const pct = (x, d = 1) => round(x * 100, d) + '%';
 /** EV などの、小数 2 桁の値 */
 export const two = (x) => round(x, 2);
+/** 表に並べた数字 (小数 2 桁) を足した合計。丸める前の値で足すと、表の合計と 0.01 食い違うことがある */
+export const total = (list) => list.reduce((s, x) => s + Math.round(x * 100), 0) / 100;
 export const cardText = (c) => 'AKQJT98765432'[12 - (c >> 2)] + SUIT[c & 3];
 /** 手札は、強いカードを先に並べる */
 export const high = (cards) => [...cards].sort((a, b) => (b >> 2) - (a >> 2) || (b & 3) - (a & 3));

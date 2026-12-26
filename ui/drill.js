@@ -75,7 +75,7 @@ export function startDrill(root, list, back) {
     // 相手の手札や後のカードは描かない。観察の数字も、その時点のものではないので出さない
     const buttons = list_.map((c, i) => el('button.a-' + c.action, { onclick: () => answer(i) }, actionLabel(c.action, c.amount), el('kbd', null, i + 1)));
     const answer = (i) => {
-      const c = list_[i], loss = Math.max(0, best.ev - c.ev), g = gradeOf(c.freq >= 0.1 ? 0 : loss, c.freq ?? (loss < 0.005 ? 1 : 0), r.pot), ok = g === 'best' || g === 'good';
+      const c = list_[i], loss = Math.max(0, best.ev - c.ev), fine = r.facts?.party && loss < r.facts.margin, g = gradeOf(fine || c.freq >= 0.1 ? 0 : loss, fine ? 1 : c.freq ?? (loss < 0.005 ? 1 : 0), r.pot), ok = g === 'best' || g === 'good';
       if (ok && !again) right += 1;
       buttons.forEach((b) => { b.disabled = true; });
       buttons[i].classList.add('picked');

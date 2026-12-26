@@ -63,26 +63,48 @@ export function raisePad({ view, money, unit, go, armed }) {
   const show = (typing) => {
     const all = memo.to >= high - 0.01;
     mult.textContent = ratio(view, memo.to);
-    if (!typing) field.value = unit === 1 ? String(+memo.to.toFixed(2)) : String(Math.round(memo.to * unit));
+    if (!typing) field.value = unit === 1 ? String(+memo.to.toFixed(memo.touched ? 2 : 1)) : String(Math.round(memo.to * unit));
     slider.setAttribute('aria-valuetext', `${money(memo.to)}、${ratio(view, memo.to)}`);
     shoot.className = 'go fire a-' + (all ? 'allin' : 'raise');
-    shoot.replaceChildren(el('b', null, all ? 'オールイン' : ACTION[verb]), ...(memo.touched ? [el('kbd', null, 'Enter')] : []));
+    // 数字を入れた後にこのボタンを押すと、押した瞬間に入力欄が閉じてここへ来る。中身を作り直すと押したことにならないので、変わった時だけ書き換える
+    const face = `${all}${memo.touched}`;
+    if (shoot.dataset.face !== face) shoot.replaceChildren(el('b', null, all ? 'オールイン' : ACTION[verb]), el('kbd', { style: memo.touched ? '' : 'visibility:hidden' }, 'Enter')); // 印の場所は先に空けておき、数字を入れた時に欄がずれないようにする
+    shoot.dataset.face = face;
   };
   const fire = () => go({ a: memo.to >= high - 0.01 ? 'allin' : verb, x: memo.to, sure: true });
   slider.addEventListener('input', () => { memo.to = tidy(low * (high / low) ** (slider.value / K)); memo.touched = true; show(); });
   field.addEventListener('input', () => {
     const text = field.value.replace(/[,，\s]/g, ''), x = Number(text) / unit;
+    field.setAttribute('aria-invalid', String(!!text && !legible()));
     if (!text || Number.isNaN(x)) return;
     memo.to = Math.max(low, Math.min(high, x)); memo.touched = true; place(); show(true);
   });
-  field.addEventListener('focus', () => field.select());
+  // 押した時は、必ず数字全体を選ぶ。途中に打ち足して、読めない数字になるのを防ぐ
+  field.addEventListener('focus', () => { field.dataset.fresh = 1; field.select(); });
+  field.addEventListener('mouseup', (e) => { if (field.dataset.fresh) { e.preventDefault(); field.select(); delete field.dataset.fresh; } });
+  field.addEventListener('dblclick', (e) => { e.preventDefault(); field.select(); });
+  /** 欄に入っているのが、読める正の数か */
+  const legible = () => { const x = Number(field.value.replace(/[,，\s]/g, '')); return x > 0 && Number.isFinite(x); };
   field.addEventListener('blur', () => {
+    if (!memo.touched || !legible()) { field.removeAttribute('aria-invalid'); return show(); }
     const x = Number(field.value.replace(/[,，\s]/g, '')) / unit;
     if (x > 0 && x < low - 0.005) toast(`ここで上げられる一番小さい額は ${money(low)} なので、${money(low)} にしました`);
-    else if (x > high + 0.005) toast(`持っているチップは ${money(high)} までなので、全額にしました`);
+    else if (x > high + 0.005) toast(`出せるのは ${money(high)} までなので、全額にしました`);
     show();
   });
-  field.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); e.stopPropagation(); fire(); } });
+  field.addEventListener('keydown', (e) => { if (e.key !== 'Enter' || e.isComposing) return;
+    e.preventDefault(); e.stopPropagation();
+    // 読めない数字のまま、前の額で打ってしまわない
+    if (!legible()) { toast(`「${field.value}」は数字として読めません。${money(low)} から ${money(high)} までの額を入れてください`); return field.select(); }
+    // 範囲の外の額は、直した額を見せてから、もう一度 Enter で決めてもらう
+    const x = Number(field.value.replace(/[,，\s]/g, '')) / unit;
+    if (x < low - 0.005 || x > high + 0.005) {
+      toast(`${x < low ? `ここで上げられる一番小さい額は ${money(low)} です` : `出せるのは ${money(high)} までです`}。${money(memo.to)} でよければ、もう一度 Enter を押してください`);
+      show();
+      return field.select();
+    }
+    fire();
+  });
   place(); show();
   return [el('div.slide', null, slider, mult, field, shoot), row];
 }
