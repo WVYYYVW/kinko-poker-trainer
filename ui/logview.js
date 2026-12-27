@@ -3,7 +3,7 @@
    列 = 席、行 = 時間。列は自分の左隣から時計回りに並べ、最後を自分にしてある。行動は必ず時計回りに回るので、
    時間はいつも「左から右、上から下」に進み、1 行が「前の自分の番の後に起きたことと、それへの自分の答え」になる。
    済んだハンドは同じ列のまま 1 行に畳むので、列を縦に読むと、その相手がこれまでに何をしてきたかが分かる。 */
-import { el, num, two, pct, high, cardText, STREET, ACTION, GRADE } from './common.js';
+import { el, num, two, pct, high, foe, cardText, STREET, ACTION, GRADE } from './common.js';
 import { TIME, WATCH, oddsAt, judged, loosed, whyLoose } from './replay.js';
 import { card } from './stage.js';
 
@@ -39,6 +39,8 @@ function spark(list) {
 
 /** 自分の左隣から時計回りに並べた席。最後が自分 */
 const around = (v) => { const n = v.seats.length, me = v.seats.findIndex((x) => x.hero); return v.seats.map((_, i) => v.seats[(me + 1 + i) % n]); };
+/** 相手の番号。狭い列に収まるように、数字だけを四角で囲む */
+const badge = (x) => !x.hero && el('span.num', { title: foe(x) }, x.player);
 /** ディーラーボタンの席 */
 const isButton = (x, v) => x.pos === 3 || (v.seats.length === 2 && x.pos === 4);
 
@@ -249,7 +251,8 @@ export class LogView {
     const board = f ? f.board : v.board.length, whole = !f || this.ghost;
     const row = (cls, gut, cells, pot = '', end = '') => el('div.r.step' + cls, { style: `--n:${n - 1}`, role: 'row' }, el('div.gut', null, gut), cells, el('div.pot', null, pot), el('div.end', null, end));
     const out = [];
-    const name = (x) => [el('b', null, x.name), isButton(x, v) && el('span.d', { title: 'ディーラーボタン' }, 'D')];
+    // 今のハンドの番号は、すぐ上の見出しに出ている
+    const name = (x) => [!f && badge(x), el('b', null, x.name), isButton(x, v) && el('span.d', { title: 'ディーラーボタン' }, 'D')];
     out.push(row('.title', [no, tail], seats.map((x) => el('div.c' + (x.hero ? '.me' : ''), null, el('span.t', null, name(x), x.hero ? cards(high(x.cards)) : null, el('span.dim', null, money(x.start)))))));
     const dealt = v.antes + v.seats.reduce((s, x) => s + x.blind, 0);
     out.push(row('.blinds', [el('span', null, 'ブラインド')], seats.map((x) => el('div.c', null, x.blind > 0 && el('span.t', null, money(x.blind)))), money(dealt)));
@@ -323,7 +326,7 @@ export class LogView {
       }
       const show = !x.hero && v.result?.showdown && x.cards && !mine.some(({ e }) => e.action === 'fold');
       const gone = !x.hero && !order.some((q) => q.player === x.player);
-      return el('span.one' + (gone ? '.gone' : ''), gone ? { title: '今はこの卓にいない相手' } : null, el('span.dim', null, x.name), x.hero && cards(high(x.cards)), parts.map((p) => p.node), show && cards(high(x.cards)));
+      return el('span.one' + (gone ? '.gone' : ''), gone ? { title: `${foe(x)}。今はこの卓にいません` } : null, gone && badge(x), el('span.dim', null, x.name), x.hero && cards(high(x.cards)), parts.map((p) => p.node), show && cards(high(x.cards)));
     };
     const net = v.result?.net, id = h.key, on = this.wide !== this.opened.has(id);
     const flip = () => { this.opened.has(id) ? this.opened.delete(id) : this.opened.add(id); this.lines.delete(id); this.past(); };
@@ -374,6 +377,7 @@ export class LogView {
     const p = (a, b) => el('p', null, el('b', null, a), b);
     return el('div.guide', null, p('読み方', '列が席、行が時間です。左から右、上から下へ進み、右端があなたです。1 行に、あなたの前に起きたことと、あなたの答えが並びます。'),
       p('終わったハンド', '1 行に畳んで上に残します。行を押すと、もう一度開けます。列を縦に読むと、その相手がこれまでどう打ってきたかが分かります。'),
+      p('相手の番号', '四角の中の数字です。席の名前 (BTN など) は毎ハンド動きますが、番号は対戦が終わるまで同じ相手を指します。'),
       p('記号', 'F フォールド　X チェック　C コール　L リンプ　B ベット　R レイズ　A オールイン　│ 次のカード'));
   }
   /** 上の帯: 絞り込みと、収支の動き */
@@ -399,11 +403,11 @@ export class LogView {
     this.head.style.setProperty('--n', n - 1);
     this.head.replaceChildren(el('div.gut', null, el('span.dim', null, 'ハンド')), ...seats.map((x) => {
       const s = f.seats.get(x.pos), t = x.stats, cls = (x.hero ? '.me' : '') + (s.folded ? '.out' : '') + (this.acting === x.pos ? '.turn' : '') + (!x.hero && x.player === this.focus ? '.focus' : '');
-      const top = [el('b', null, x.name), isButton(x, v) && el('span.d', { title: 'ディーラーボタン' }, 'D'), el('span', null, money(s.stack))];
-      if (x.hero) return el('div.c' + cls, null, el('span.t', null, top), el('small', null, 'あなた'));
+      const top = [badge(x), el('b', null, x.name), isButton(x, v) && el('span.d', { title: 'ディーラーボタン' }, 'D')], left = el('b', null, money(s.stack));
+      if (x.hero) return el('div.c' + cls, null, el('span.t', null, top, el('small', null, 'あなた')), el('small', null, left));
       const p = (a, b) => (b ? pct(a / b, 0).replace('%', '') : '—');
-      return el('button.c' + cls, { title: t ? `これまでに見た ${t.hands} ハンドで、参加 ${p(t.entered, t.hands)}%、上げて参加 ${p(t.raised, t.hands)}%、ベットに降りた割合 ${p(t.folded, t.faced)}% (${t.faced} 回中)。${t.hands < 30 ? 'まだ少ないので、偶然の偏りが大きい数字です。' : ''}押すと、この人が参加したハンドだけを並べます` : '', onclick: () => { this.focus = this.focus === x.player ? null : x.player; this.pinned = true; this.lines.clear(); this.past(); this.draw(); } },
-        el('span.t', null, top), t && el('small', null, t.hands ? [el('span.w', null, '参加'), p(t.entered, t.hands), el('span.w', null, ' 上げ'), el('span.nw', null, '/'), p(t.raised, t.hands), el('span.w', null, ` (${t.hands})`)] : '情報なし'));
+      return el('button.c' + cls, { title: t ? `${foe(x)}。これまでに見た ${t.hands} ハンドで、参加 ${p(t.entered, t.hands)}%、上げて参加 ${p(t.raised, t.hands)}%、ベットに降りた割合 ${p(t.folded, t.faced)}% (${t.faced} 回中)。${t.hands < 30 ? 'まだ少ないので、偶然の偏りが大きい数字です。' : ''}押すと、この人が参加したハンドだけを並べます` : '', onclick: () => { this.focus = this.focus === x.player ? null : x.player; this.pinned = true; this.lines.clear(); this.past(); this.draw(); } },
+        el('span.t', null, top), el('small', null, left, !t ? '' : el('span', null, t.hands ? [el('span.w', null, '参加'), p(t.entered, t.hands), el('span.w', null, ' 上げ'), el('span.nw', null, '/'), p(t.raised, t.hands), el('span.w', null, ` (${t.hands})`)] : '情報なし')));
     }), el('div.pot', null, el('span.dim', null, 'ポット')), el('div.end', null, el('span.dim', null, '増減')));
 
     const me = v.seats.find((x) => x.hero), mine = f.seats.get(me.pos);
@@ -428,7 +432,7 @@ export class LogView {
   }
   /** 今起きていることを 1 文で */
   words(v, f, d, money) {
-    const who = (p) => { const x = v.seats.find((q) => q.pos === p); return x.hero ? 'あなた' : x.name; };
+    const who = (p) => foe(v.seats.find((q) => q.pos === p), true);
     const did = (e) => `${who(e.pos)}: ${ACTION[e.action]}${e.amount > 0 ? ' ' + money(e.amount) : ''}`;
     if (d) {
       const now = v.log.filter((e) => e.street === v.street), hit = now.findLast((e) => raises(e.action)), calls = hit ? now.slice(now.indexOf(hit) + 1).filter((e) => e.action === 'call') : now.filter((e) => e.action === 'limp' || e.action === 'call');

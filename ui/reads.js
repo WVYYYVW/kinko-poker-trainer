@@ -1,6 +1,6 @@
 /* 相手の性格の答え合わせ。見る前に予想を立てられる。
-   席の名前は毎ハンド回るので、動かない「左へ何人目か」で呼ぶ。 */
-import { el, invoke, store, pct } from './common.js';
+   席の名前は毎ハンド回るので、対戦を通して変わらない番号で呼ぶ。 */
+import { el, invoke, store, pct, foe } from './common.js';
 
 /** 強さの段階の id。engine/data/levels.json と同じ */
 const TIERS = ['novice', 'basic', 'middle', 'upper', 'pro'];
@@ -18,15 +18,12 @@ export function foeName(id, { personas, tiers }) {
   return t ? `相手は${t.name}` : { mixed: 'いろいろな性格の相手', levels: 'いろいろな強さの相手', custom: '相手の傾向は自分で設定', theory: '均衡どおりの相手' }[id] || (personas.find((p) => p.id === id)?.kind ?? '');
 }
 
-/** 左へ何人目か。いなくなった人は数えない */
-export const leftOf = (x, seats) => { const me = seats.find((s) => s.hero).player, ring = seats.map((s) => s.player).sort((a, b) => a - b), at = (p) => ring.indexOf(p); return (at(x.player) - at(me) + ring.length) % ring.length; };
-
 /** key = 同じ相手と打ち続けている間は変わらない印、opponent = ルールで選んだ相手 */
 export function reveal(seats, { key, opponent }) {
-  const foes = seats.filter((s) => s.character).sort((p, q) => leftOf(p, seats) - leftOf(q, seats));
+  const foes = seats.filter((s) => s.character).sort((p, q) => p.player - q.player);
   if (!foes.length) return null;
   const id = `${key}:${foes.map((s) => s.player).join('.')}`, body = el('div');
-  const name = (s) => `左へ ${leftOf(s, seats)} 人目 (今 ${s.name})`;
+  const name = (s) => `${foe(s)} (今 ${s.name})`;
   const seen = (s) => { const t = s.stats, r = (a, b) => (b ? pct(a / b, 0) : '—'); return t?.hands ? `${t.hands} ハンド: 参加 ${r(t.entered, t.hands)}、上げて参加 ${r(t.raised, t.hands)}、ベットに降りた ${r(t.folded, t.faced)}` : ''; };
   let tiers = [];
   const levels = opponent === 'levels', typed = (s) => typeOf(s.character.id, tiers);

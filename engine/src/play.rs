@@ -166,6 +166,11 @@ pub struct Save {
     skipped: usize,
     #[serde(default)]
     skipped_net: f32,
+    /// 相手の番号と、最後に加わった相手の番号。0.1.5 までの記録にはない
+    #[serde(default)]
+    numbers: Vec<usize>,
+    #[serde(default)]
+    newest: usize,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -270,6 +275,7 @@ impl Record {
 #[derive(Clone, Debug, Serialize)]
 pub struct Seat {
     pub pos: usize,
+    /// 対戦を通して変わらない番号。自分は 0、相手は加わった順に 1 から。飛んだ人の番号は使い回さない
     pub player: usize,
     pub name: String,
     /// ハンド開始時のスタック (アンティ後、ブラインド込み) と強制ベット。進行の再生に使う
@@ -325,6 +331,8 @@ pub struct Exploit {
 
 #[derive(Clone)]
 struct Foe {
+    /// 画面に出す番号 (Seat::player)
+    number: usize,
     persona: Persona,
     /// 荒れている残りハンド数
     tilt: u32,
@@ -414,6 +422,10 @@ struct Hand {
     begin: [f32; 6],
     /// 配った時点での相手の性格 (荒れた状態は精算で変わるため写しを持つ)
     foes: [Character; 6],
+    /// 配った時点での相手の番号
+    numbers: [usize; 6],
+    /// 飛んだ人の所に次の人が座る前の、観察した傾向の写し
+    watched: Option<[Tendency; 6]>,
     put: [f32; 6],
     bet: [f32; 6],
     folded: [bool; 6],
@@ -505,6 +517,8 @@ pub struct Session {
     rng: Rng,
     chips: Vec<f32>, // 最初の BB 単位
     foes: Vec<Foe>,
+    /// 最後に加わった相手の番号
+    newest: usize,
     others: usize,
     others_chips: f32,
     entrants: usize,
@@ -684,10 +698,11 @@ impl Session {
             let j = i + rng.below(order.len() - i);
             order.swap(i, j);
         });
-        let foes = (0..6).map(|i| Foe { persona: persona(r, order[i], &mut rng), tilt: 0, stats: Default::default() }).collect();
+        let foes = (0..6).map(|i| Foe { number: i, persona: persona(r, order[i], &mut rng), tilt: 0, stats: Default::default() }).collect();
         let button = rng.below(table);
         let s = Session {
             rng,
+            newest: chips.len() - 1,
             chips,
             foes,
             others,
@@ -862,6 +877,8 @@ impl Session {
             hand_no: self.hand_no,
             skipped: self.skipped,
             skipped_net: self.skipped_net,
+            numbers: self.foes.iter().map(|f| f.number).collect(),
+            newest: self.newest,
         }
     }
 
@@ -880,6 +897,10 @@ impl Session {
             f.tilt = *tilt;
             f.stats = *stats;
         }
+        for (f, k) in s.foes.iter_mut().zip(&save.numbers) {
+            f.number = *k;
+        }
+        s.newest = save.newest.max(n - 1);
         s.others = save.others;
         s.others_chips = save.others_chips;
         s.button = save.button;
@@ -1070,10 +1091,13 @@ impl Session {
         let start: [f32; 6] = std::array::from_fn(|s| cfg.behind(s));
         let blinds: [f32; 6] = std::array::from_fn(|s| if s >= first { cfg.blind(s) } else { 0.0 });
         let foes = std::array::from_fn(|s| self.foes.get(who[s]).unwrap_or(&self.foes[0]).character()); // 空席は使われない
+        let numbers = std::array::from_fn(|s| self.foes.get(who[s]).map_or(0, |f| f.number));
         self.hand = Some(Hand {
             origin,
             who,
             foes,
+            numbers,
+            watched: None,
             cards: std::array::from_fn(|i| [deck[i * 2], deck[i * 2 + 1]]),
             deck: std::array::from_fn(|i| deck[12 + i]),
             hero,
@@ -2032,6 +2056,8 @@ impl Session {
             self.place = Some(place_out(self.remaining(), began[hero], &out));
             return Ok(());
         }
+        let watched = std::array::from_fn(|s| self.foes.get(who[s]).map_or(Default::default(), |f| f.stats));
+        self.hand.as_mut().unwrap().watched = Some(watched);
         self.other_tables();
         if self.remaining() == 1 {
             self.place = Some(1);
@@ -2058,8 +2084,7 @@ impl Session {
                 self.chips[i] = c;
                 self.others -= 1;
                 self.others_chips -= c;
-                let k = self.rng.below(PERSONAS.len());
-                self.foes[i] = Foe { persona: persona(&self.rules, k, &mut self.rng), tilt: 0, stats: Default::default() };
+                self.sit(i);
             }
         }
         // 残りが 6 人以下になったら、他卓の人も加わって 1 卓になる
@@ -2070,10 +2095,16 @@ impl Session {
                 self.chips.push(c);
                 self.others -= 1;
                 self.others_chips -= c;
-                let k = self.rng.below(PERSONAS.len());
-                self.foes[i] = Foe { persona: persona(&self.rules, k, &mut self.rng), tilt: 0, stats: Default::default() };
+                self.sit(i);
             }
         }
+    }
+
+    /// 他卓から来た新しい相手を、空いた所に座らせる
+    fn sit(&mut self, i: usize) {
+        let k = self.rng.below(PERSONAS.len());
+        self.newest += 1;
+        self.foes[i] = Foe { number: self.newest, persona: persona(&self.rules, k, &mut self.rng), tilt: 0, stats: Default::default() };
     }
 
     /// 次のハンドへ進める状態か
@@ -2627,7 +2658,7 @@ impl Session {
         let seats = (h.cfg.first_seat()..6)
             .map(|s| Seat {
                 pos: s,
-                player: h.who[s],
+                player: h.numbers[s],
                 name: if h.cfg.players == 2 && s == 4 { "BTN/SB".into() } else { SEATS[s].into() },
                 start: h.begin[s],
                 blind: h.cfg.blind(s),
@@ -2637,7 +2668,7 @@ impl Session {
                 hero: s == h.hero,
                 cards: (s == h.hero || done && !h.folded[s]).then_some(h.cards[s]),
                 character: (s != h.hero && done).then(|| h.foes[s].clone()),
-                stats: self.foes[h.who[s]].stats,
+                stats: h.watched.map_or(self.foes[h.who[s]].stats, |w| w[s]),
                 made: if s == h.hero || h.result.as_ref().is_some_and(|r| r.showdown) && !h.folded[s] {
                     (3..=h.board.len())
                         .map(|n| {
@@ -4176,15 +4207,17 @@ mod tests {
             prizes: vec![25.0, 17.0, 10.0, 5.0, 4.0, 3.0],
             ..rules(Format::Mtt)
         };
-        let (mut merged, mut sb) = (false, false);
+        let (mut merged, mut sb, mut fresh) = (false, false, false);
         // 早く負けると 1 卓になる所まで行かない。両方を通るまで、試合を変えて続ける
         for seed in 1..=10 {
-            if merged && sb && seed > 2 {
+            if merged && sb && fresh && seed > 2 {
                 break;
             }
             let mut s = Session::new(r.clone(), seed).unwrap();
             s.time_scale = 0.01;
             assert_eq!((s.chips.len(), s.others, s.paid()), (4, 8, 6));
+            // 番号ごとの観察したハンド数と、いなくなった番号
+            let (mut known, mut gone) = (std::collections::BTreeMap::new(), std::collections::BTreeSet::<usize>::new());
             for hand in 0..40 {
                 let mut v = s.next_hand().unwrap();
                 while v.result.is_none() {
@@ -4192,6 +4225,13 @@ mod tests {
                     v = s.act(a).unwrap();
                 }
                 assert!((s.chips.iter().sum::<f32>() + s.others_chips - 480.0).abs() < 0.5, "チップの総量");
+                // 番号は 1 人に 1 つで、飛んだ人の番号は二度と出ない
+                let now: std::collections::BTreeMap<usize, u32> = v.seats.iter().filter(|x| !x.hero).map(|x| (x.player, x.stats.hands)).collect();
+                assert!(now.len() == v.seats.len() - 1 && v.seats.iter().all(|x| x.hero == (x.player == 0)), "番号が重なった");
+                gone.extend(known.keys().filter(|k| !now.contains_key(k)));
+                assert!(now.iter().all(|(k, n)| !gone.contains(k) && known.get(k).is_none_or(|old| n >= old)), "{known:?} の次が {now:?}");
+                fresh |= now.keys().any(|k| !known.contains_key(k)) && !gone.is_empty();
+                known = now;
                 // 記録からやり直しても同じ結果になる
                 if hand % 4 == 0 {
                     let (save, past) = s.record().unwrap();
@@ -4200,6 +4240,13 @@ mod tests {
                     e.time_scale = 0.0;
                     let w = e.replay(past, None, 1).unwrap();
                     assert_eq!((w.result.unwrap().net, w.blinds, &e.chips), (v.result.as_ref().unwrap().net, v.blinds, &s.chips));
+                    assert!(w.seats.iter().zip(&v.seats).all(|(a, b)| (a.player, a.stats.hands) == (b.player, b.stats.hands)), "やり直すと番号が変わった");
+                    assert_eq!(e.newest, s.newest);
+                    // 番号のない、前の版の記録も開ける
+                    let mut old = serde_json::to_value(&save).unwrap();
+                    old.as_object_mut().unwrap().retain(|k, _| k != "numbers" && k != "newest");
+                    let e = Session::restore(&serde_json::from_value(old).unwrap()).unwrap();
+                    assert_eq!((e.foes.iter().map(|f| f.number).collect::<Vec<_>>(), e.newest), ((0..6).collect(), save.chips.len() - 1));
                 }
                 assert!(s.remaining() > 6 && s.chips.len() == 4 || s.others == 0, "残り {} 卓 {} 他卓 {}", s.remaining(), s.chips.len(), s.others);
                 merged |= s.chips.len() > 4;
@@ -4209,7 +4256,7 @@ mod tests {
                 }
             }
         }
-        assert!(merged && sb, "まとまった {merged}、2/3 の SB {sb}");
+        assert!(merged && sb && fresh, "まとまった {merged}、2/3 の SB {sb}、入れ替わり {fresh}");
     }
 
     /// オープン 1BB (リンプ)。BB は降りず、ほかの席はレイズか降りる。チップの総量も合う

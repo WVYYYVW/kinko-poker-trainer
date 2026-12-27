@@ -1,4 +1,4 @@
-import { total, two, invoke, el, pc, num, pct, STREET, ACTION, GRADE, SEATS, actionLabel, strategyGrid, legend, checkList, askClaude, store, fail, toast, cls } from './common.js';
+import { total, two, invoke, el, pc, num, pct, foe, STREET, ACTION, GRADE, SEATS, actionLabel, strategyGrid, legend, checkList, askClaude, store, fail, toast, cls } from './common.js';
 import * as sound from './sound.js';
 import { save } from './stats.js';
 import { newMatch, addHand, getHand, getPast, setLive, lastLive, settleLive, dropHand } from './record.js';
@@ -337,7 +337,7 @@ function setup() {
     f !== 'ring' && rules.levels.length > 0 && el('p.dim', null, 'ブラインドの進み方: ', rules.levels.map((l) => `${whole(l.sb * l.bb * rules.chip)}/${whole(l.bb * rules.chip)} (${l.hands} ハンド)`).join(' → ')),
     f !== 'ring' && rules.prizes.length > 0 && el('p.dim', null, `入賞は ${rules.paid || rules.prizes.length} 位まで。賞の比率: `, rules.prizes.map((p, i) => `${i + 1} 位 ${pct(p / rules.prizes.reduce((a, b) => a + b))}`).join('、')),
     el('h2', null, '強さの代わりに、性格で相手を選ぶ'),
-    el('p.dim', null, '決まった癖を持つ相手だけを集めて、対策を練習できます。プレイ中は席名だけを表示し、性格は伏せます。打ち方から読み、ハンド終了後の分析で答え合わせができます。'),
+    el('p.dim', null, '決まった癖を持つ相手だけを集めて、対策を練習できます。プレイ中は席名と相手の番号だけを表示し、性格は伏せます。打ち方から読み、ハンド終了後の分析で答え合わせができます。'),
     el('div.foes', null, [{ id: 'mixed', kind: 'いろいろな相手', about: '席ごとに違う性格の相手と打つ' }, ...foes.filter((p) => p.id !== 'theory'), { id: 'custom', kind: '自分で設定', about: '4 つの傾向を自分で決める' }].map((p) =>
       el('button', { 'aria-pressed': String(rules.opponent === p.id), onclick: () => { rules.opponent = p.id; setup(); } }, el('b', null, p.kind), el('small', null, p.about)))),
     rules.opponent === 'custom' && el('div.form', null, [['loose', 'プリフロップの参加', '絞る', '広い'], ['aggressive', '攻める度合い', '受け身', '攻撃的'], ['bluff', 'ブラフ', '少ない', '多い'], ['sticky', 'ベットへの対応', 'すぐ降りる', '降りない']].map(([k, t, a, b]) =>
@@ -740,7 +740,7 @@ function caption(k) {
   if (f.type === 'board') return `${{ 3: 'フロップ', 4: 'ターン', 5: 'リバー' }[f.board]}が開く`;
   if (f.type === 'reveal') return '手札を見せ合う';
   if (f.type === 'win') return 'ハンド終了';
-  return `${STREET[e.street]}: ${e.pos === hero().pos ? 'あなた' : name(e.pos)}の${ACTION[e.action]}${e.amount > 0 ? ' ' + money(e.amount) : ''}`;
+  return `${STREET[e.street]}: ${called(e.pos)}の${ACTION[e.action]}${e.amount > 0 ? ' ' + money(e.amount) : ''}`;
 }
 /** この場面から再開できるか。できない時は理由を返す */
 function blocked() {
@@ -905,7 +905,7 @@ function pad() {
     el('div.outcome', null, el('span', null, view.finished ? `${t.place} 位で終了` : 'このハンド'), el('b' + (r.net >= 0 ? '.plus' : '.minus'), null, `${r.net >= 0 ? '+' : '−'}${money(Math.abs(r.net))}${suffix()}`),
       view.finished && t.prize > 0 && el('span', null, `賞金総額の ${pct(t.prize)}`)),
     rakeOf(view) > 0 && el('p.decided', { title: '勝った人のポットから、部屋の取り分として引かれる額です。率と上限は、対戦の設定で変えられます。プリフロップで終わったハンドからは引きません' }, `ポットからレーキ (場代) ${money(rakeOf(view))}${suffix()} が引かれています。`),
-    r.why && el('p.decided', null, `${name(r.winner)}の勝ち。同じ役ですが、${r.why}です。`),
+    r.why && el('p.decided', null, `${called(r.winner)}の勝ち。同じ役ですが、${r.why}です。`),
     view.records.length > 0 && open_now() && el('div.grades', null, worst(view.records).map((i) => el('button.' + view.records[i].grade, { onclick: () => { open = i; toggle(true); } }, el('small', null, STREET[view.records[i].street]), GRADE[view.records[i].grade]))),
     mode === 'real' && over() && !view.finished && el('div.ask', null, el('span', null, `${played} ハンド打ち終わりました。`)),
     !over() && paceBar(),
@@ -931,6 +931,7 @@ function trail(upto = Infinity) {
   ui.log.replaceChildren(...rows);
 }
 const name = (p) => view.seats.find((s) => s.pos === p)?.name || SEATS[p];
+const called = (p) => { const x = view.seats.find((s) => s.pos === p); return x ? foe(x, true) + (x.hero ? '' : ' ') : SEATS[p]; };
 
 function render() {
   if (!ui) return;
@@ -999,7 +1000,7 @@ function side() {
     if (all) out.push(summary(rs, i));
     else if (rs.length > 1) out.push(el('div.row', null, rs.map((r, k) => el('button', { 'aria-pressed': String(k === i), onclick: () => { if (look) return step(frameOf(k)); open = k; render(); } }, `${spotName(rs, k)} `, el('span', null, GRADE[r.grade])))));
     if (i === null) out.push(!all && el('p.dim', null, 'まだ判断する前の場面です。場面を進めると、ここに分析が出ます。'));
-    else out.push(el('h2', null, `${spotName(rs, i)}の判断`), recordView(rs[i], f));
+    else out.push(el('h2', null, `${spotName(rs, i)}の判断`), recordView(rs[i], f, view.seats));
     if (!all) out.push(loosely());
   } else {
     reading = `${view.hand_no}:none`;

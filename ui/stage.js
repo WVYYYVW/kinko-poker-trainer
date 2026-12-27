@@ -1,6 +1,6 @@
 /* 卓の表示と動き。1200×700 の座標で組み、窓の大きさに合わせて全体を拡大・縮小する。
    要素は作り直さずに使い回すので、チップやカードの動きがコマをまたいで途切れない。 */
-import { el, num, pct, high, SEATS, ACTION } from './common.js';
+import { el, num, pct, high, foe, SEATS, ACTION } from './common.js';
 import { TIME, WATCH, oddsAt } from './replay.js';
 
 const W = 1200, H = 700;
@@ -92,7 +92,7 @@ export class Stage {
         bet: el('div.bet', { style: `left:${at.bx}px;top:${at.by}px` }),
       };
       o.node = el('div.seat' + (x.hero ? '.hero' : ''), { style: `left:${at.x}px;top:${at.y}px` },
-        el('div.emblem' + (x.name.length > 3 ? '.long' : ''), null, el('b', null, x.name), x.hero && el('small', null, 'あなた')), o.stack, o.tag, o.role, button && el('div.button' + (at.x > 600 ? '.out' : ''), { title: 'ディーラーボタン' }, 'D'), !x.hero && x.stats && this.hud(x));
+        el('div.emblem' + (x.name.length > 3 ? '.long' : ''), null, el('b', null, x.name), x.hero ? el('small', null, 'あなた') : x.stats && el('small.no', null, foe(x))), o.stack, o.tag, o.role, button && el('div.button' + (at.x > 600 ? '.out' : ''), { title: 'ディーラーボタン' }, 'D'), !x.hero && x.stats && this.hud(x));
       this.seats.set(x.pos, o);
       this.people.append(o.node, o.bet);
       hole.style.left = (x.hero ? 600 : at.x + (at.x > 600 ? -72 : 72)) + 'px';
@@ -106,7 +106,7 @@ export class Stage {
   /** 観察できた傾向。席にカーソルを置くと出る */
   hud(x) {
     const s = x.stats, r = (a, b) => (b ? pct(a / b, 0) : '—');
-    return el('div.hud', null, el('b', null, `${x.name} の観察 (${s.hands} ハンド)`),
+    return el('div.hud', null, el('b', null, `${foe(x)} の観察 (${s.hands} ハンド)`),
       el('div', null, el('span', null, '自分から参加した'), el('b', null, r(s.entered, s.hands))),
       el('div', null, el('span', null, '上げて参加した'), el('b', null, r(s.raised, s.hands))),
       el('div', null, el('span', null, 'ベットに降りた'), el('b', null, r(s.folded, s.faced)), el('small', null, `${s.faced} 回中`)),
@@ -224,7 +224,7 @@ export class Stage {
     const hero = v.seats.find((x) => x.hero);
     const who = over && f.open ? v.seats.find((x) => x.pos === (f.top.includes(hero.pos) ? hero.pos : f.top[0])) : f.seats.get(hero.pos).folded ? null : hero;
     const m = who?.made.find((q) => q.board === f.board);
-    this.plaque.textContent = m ? (over && f.open ? `${f.tie ? '引き分け' : `${who.hero ? 'あなた' : who.name + ' '}の勝ち`}: ${m.name}` : m.name) : '';
+    this.plaque.textContent = m ? (over && f.open ? `${f.tie ? '引き分け' : `${foe(who, true)}${who.hero ? '' : ' '}の勝ち`}: ${m.name}` : m.name) : '';
     this.plaque.classList.toggle('on', !!m);
     this.plaque.classList.toggle('win', over && !!m);
     const all = [...this.cards, ...(who ? this.seats.get(who.pos).hole.children : [])];
@@ -242,7 +242,7 @@ export class Stage {
     const o = f.open && oddsAt(this.view, f.board);
     this.odds.classList.toggle('on', !!o);
     if (!o) return;
-    const seat = (p) => this.view.seats.find((x) => x.pos === p), name = (p) => (seat(p).hero ? 'あなた' : seat(p).name);
+    const seat = (p) => this.view.seats.find((x) => x.pos === p), name = (p) => foe(seat(p), true);
     // 自分がいれば左に置く
     const list = o.pos.map((p, i) => [p, o.share[i]]).sort((a, b) => !!seat(b[0]).hero - !!seat(a[0]).hero), key = list.map((x) => x[0]).join(), many = list.length > 2;
     if (this.odds.dataset.key !== key) {

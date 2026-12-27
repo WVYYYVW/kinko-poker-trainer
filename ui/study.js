@@ -1,7 +1,7 @@
 /* 1 判断の分析。プレイ中の分析欄・対戦の分析・復習・ソルバーで共通に使う。
    採点と正解 → なぜ → 次は → 選択肢の比較、までを開いた時に見せ、数字の確認はすべて「もっと詳しく」に畳む。
    正解・理由・次の一言は because.js だけが決める。ここでは別の答えを作らない */
-import { el, pc, num, pct, two, high, GRADE, SEATS, STREET, actionLabel, bestOf, optionsOf, checkList, askClaude, cls, className, colors, combos, kindName, store } from './common.js';
+import { el, pc, num, pct, two, high, foe, GRADE, SEATS, STREET, actionLabel, bestOf, optionsOf, checkList, askClaude, cls, className, colors, combos, kindName, store } from './common.js';
 import { withTerms } from './terms.js';
 import { answer, apart, blurred, brief, right, ofPot } from './because.js';
 
@@ -265,7 +265,8 @@ export function looseTable(x, f = num, unit = 'BB') {
     x.equity != null && ['残り全員に勝つ割合の目安', pct(x.equity, 0)], need !== null && [`コール (${f(x.to_call)}${unit}) に必要な勝率`, pct(need, 0)]].filter(Boolean).map(([t, v]) => el('tr', null, el('td', null, withTerms(t)), el('td', null, v))));
 }
 /** 1 判断の分析 */
-export function recordView(r, f = num) {
+export function recordView(r, f = num, seats = []) {
+  const rival = seats.find((x) => x.pos === r.versus);
   const x = r.facts, many = foesOf(x), names = r.choices.map((c) => c.action), say = brief(r, f), c169 = cls(...r.cards);
   const best = r.choices.reduce((b, c, i) => (c.ev > r.choices[b].ev ? i : b), 0), wrong = ['inaccuracy', 'mistake', 'blunder'].includes(r.grade);
   const name = (a) => actionLabel(r.choices[a].action, r.choices[a].amount, f), who = many > 1 ? ['あなた', SEATS[r.versus]] : undefined;
@@ -284,7 +285,7 @@ export function recordView(r, f = num) {
     x?.replies.length > 0 && fold('replies', '相手はどう応じるか', () => replyView(x, r.choices, { best, chosen: r.chosen, versus: r.street === 'preflop' && r.situation === 'rfi' ? null : r.versus, f })),
     fold('range', `ほかの手ではどう打つか (${SEATS[r.pos]} の全部の手)`, () => [x?.party && el('p.memo', null, '見積もりなので、手ごとに一番良い行動を 1 つだけ塗っています。境目の近くの手は、隣の行動でも損はほとんどありません。'), r.usual?.length > 0 && el('p.memo', null, `この表は、上げる額を「${actionLabel(r.choices[r.chosen].action, r.choices[r.chosen].amount, f)}」の 1 つだけにして解いた答えです。普段の額なら別の打ち方をする強い手も、ここではこの額で打つことになっています。`), explorer({ names, amounts: r.choices.map((c) => c.amount), grid: r.grid, range: r.range, evs: x?.evs, eqs: x?.eqs, foe: x?.foe, selected: c169, f }),
       x?.kinds.length > 0 && [el('h3', null, '手の種類ごとの打ち方'), kindTable(x.kinds, r.choices, who)], x?.bands.length > 0 && [el('h3', null, withTerms('両者の強さの分布')), bandChart(x.bands, who, many)]]),
-    r.exploit && fold('foe', `この相手に合わせた打ち方 (${SEATS[r.versus]} の打ち方の型が分かります)`, () => foeView(r, f)),
+    r.exploit && fold('foe', `この相手に合わせた打ち方 (${rival ? foe(rival, true) : SEATS[r.versus]} の打ち方の型が分かります)`, () => foeView(r, f)),
     fold('sure', 'EV の数字と、計算の確かさ', () => sureView(r, f, many)),
     r.prompt && fold('claude', 'Claude に解説してもらう', () => [el('p.dim', null, '計算結果と、数字で確かめた理由をまとめて渡します。'), askClaude(r.prompt)])];
   return el('div.study', null,

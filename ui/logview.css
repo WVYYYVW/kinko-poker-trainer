@@ -27,13 +27,16 @@
 .r .t { display: flex; flex-wrap: wrap; gap: 0 7px; align-items: baseline; }
 .r .t small { color: var(--dim); }
 .cd { white-space: nowrap; font-weight: 700; } .cd > span { margin-right: 3px; background: var(--card); border-radius: 3px; padding: 0 3px; border: 1px solid #b9c0bc; }
+/* 相手の番号 */
+.num { display: inline-block; min-width: 17px; padding: 0 4px; line-height: 17px; text-align: center; border-radius: 4px; background: var(--text); color: var(--panel); font-size: 12px; font-weight: 700; }
 .r .d { display: inline-block; width: 16px; line-height: 15px; text-align: center; border-radius: 50%; border: 1px solid currentColor; font-size: 11px; font-weight: 700; }
 
 /* 見出し: 今の席・残り・観察した傾向 */
 .r.now { position: sticky; top: 0; z-index: 3; background: var(--panel); border-bottom: 1px solid var(--line); }
-.r.now .c { padding: 5px 8px 4px; } .r.now .gut, .r.now .pot, .r.now .end { align-self: end; padding-bottom: 5px; }
-.r.now .c small { display: block; color: var(--dim); font-size: 11px; white-space: nowrap; overflow: hidden; }
-.r.now .out .t { opacity: .45; text-decoration: line-through; }
+.r.now .c { padding: 5px 8px 4px; display: flex; flex-direction: column; justify-content: flex-start; align-items: stretch; } .r.now .gut, .r.now .pot, .r.now .end { align-self: end; padding-bottom: 5px; }
+.r.now .c small { display: block; color: var(--dim); font-size: 11px; } .r.now .c small > span { display: inline-block; white-space: nowrap; }
+.r.now .c small b { font-size: 13px; color: var(--text); margin-right: 6px; } .r.now .t small { display: inline; }
+.r.now .out .t > :not(.num, small), .r.now .out small b { opacity: .45; text-decoration: line-through; }
 .r.now .turn { box-shadow: inset 0 3px 0 var(--bet2); }
 
 /* 今のハンドと、開いたハンド */

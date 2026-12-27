@@ -1,6 +1,8 @@
 import { withTerms } from './terms.js';
 export const invoke = (cmd, args) => window.__TAURI__.core.invoke(cmd, args);
 export const SEATS = ['UTG', 'HJ', 'CO', 'BTN', 'SB', 'BB'];
+/** 相手の呼び名。番号は対戦を通して変わらない (席の名前は毎ハンド回る)。at = 今の席も添える */
+export const foe = (x, at = false) => (x.hero ? 'あなた' : `相手 ${x.player}${at ? ` (${x.name})` : ''}`);
 export const RANKS = 'AKQJT98765432';
 const SUIT = ['♣', '♦', '♥', '♠'];
 export const STREET = { preflop: 'プリフロップ', flop: 'フロップ', turn: 'ターン', river: 'リバー' };

@@ -71,7 +71,7 @@ body.menu:has(#play.arena:not([hidden])) nav { display: flex; position: fixed; z
 .stage .seat { width: 92px; height: 92px; margin: -46px 0 0 -46px; transform: none; padding: 0; border: 0; background: none; font-size: 14px; transition: none; }
 .emblem { position: absolute; inset: 8px; border-radius: 50%; background: var(--panel); border: 1px solid var(--line); display: flex; flex-direction: column; align-items: center; justify-content: center; line-height: 1.15; transition: background .12s, color .12s; }
 .emblem b { font-size: 21px; letter-spacing: .02em; } .emblem.long b { font-size: 15px; }
-.emblem small { font-size: 11px; opacity: .7; }
+.emblem small { font-size: 11px; opacity: .7; } .emblem .no { font-size: 14px; font-weight: 700; opacity: 1; white-space: nowrap; }
 .seat .stack { position: absolute; left: 50%; bottom: -17px; transform: translateX(-50%); background: var(--panel); border: 1px solid var(--line); border-radius: 5px; padding: 1px 9px; font-weight: 700; white-space: nowrap; z-index: 2; }
 .seat.acting .emblem { background: var(--turn); color: var(--onturn); border-color: var(--turn); }
 .seat.folded { opacity: 1; } .seat.folded .emblem, .seat.folded .stack { color: var(--dim); background: var(--felt); } .seat.folded .emblem b { opacity: .6; }
@@ -120,7 +120,7 @@ body.menu:has(#play.arena:not([hidden])) nav { display: flex; position: fixed; z
 /* 観察した傾向 */
 .hud { position: absolute; left: 50%; top: 122px; transform: translateX(-50%); width: 216px; background: var(--panel); border: 1px solid var(--dim); border-radius: 6px; padding: 9px 12px; text-align: left; font-size: 13px; opacity: 0; pointer-events: none; transition: opacity .12s; z-index: 7; }
 .seat:hover { z-index: 8; } .seat:hover .hud { opacity: 1; }
-.hud div { display: flex; gap: 6px; } .hud div b { margin-left: auto; } .hud small { color: var(--dim); }
+.hud div { display: flex; gap: 6px; } .hud div b { margin-left: auto; } .hud small { color: var(--dim); text-wrap: pretty; }
 
 /* 操作盤 */
 .pad { right: 16px; bottom: 14px; width: 440px; display: flex; flex-direction: column; gap: 9px; align-items: flex-end; z-index: 4; }

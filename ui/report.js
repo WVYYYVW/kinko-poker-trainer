@@ -234,7 +234,7 @@ function review(a, look) {
         : el('p.dim', null, '選択肢のある場面がないまま終わりました。'),
       (v.loose || []).filter((x) => x.why !== 'only').map((x) => el('div', null, el('p', null, el('b', null, `${STREET[x.street]}の${actionLabel(x.action, x.amount)}は採点なし　`), whyLoose(x)), looseTable(x))),
       el('div.row', null, el('button', { onclick: () => look(h.seq) }, 'このハンドを卓で見返す')),
-      detail !== null && el('div.why', null, recordView(v.records[detail]))));
+      detail !== null && el('div.why', null, recordView(v.records[detail], undefined, v.seats))));
   };
   const draw = () => {
     const list = pick === 'all' ? a.real : a.real.filter((h) => lost(h) >= 0.05);
