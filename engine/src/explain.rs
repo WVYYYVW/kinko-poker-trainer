@@ -404,6 +404,18 @@ pub fn label(a: &Action) -> (&'static str, f32) {
     }
 }
 
+/// label で分けた行動の名前
+pub fn name_of(action: &str, x: f32) -> String {
+    action_name(&match action {
+        "fold" => Action::Fold,
+        "check" => Action::Check,
+        "call" => Action::Call,
+        "bet" => Action::Bet(x),
+        "raise" => Action::Raise(x),
+        _ => Action::AllIn(x),
+    })
+}
+
 /// 13×13 の重み (盤面と重ならない組だけの平均)
 pub(crate) fn by_weight(hands: &[HandInfo]) -> Vec<f32> {
     let (mut w, mut n) = (vec![0.0f32; 169], [0.0f32; 169]);
@@ -960,7 +972,7 @@ pub fn preflop(p: &Preflop, chart: &Chart, cards: [Card; 2], opp: Option<&[f32]>
                     replies.push(Reply { action: a, seat: Some(y), mix, need: None, called: versus(&|j| 1.0 - c.freq[j]).map(|x| x.0), callers: vec![], folders: vec![] });
                 }
             }
-            check(&mut checks, ("all_fold", Some(a), &[all, need]), &format!("{n}は全員が降りるだけで利益が出る"), judge(all, need, 0.02), format!("全員が降りる確率 {}、損益分岐 {}", pct(all), pct(need)));
+            check(&mut checks, ("all_fold", Some(a), &[all, need]), &format!("{n}は全員が降りるだけで利益が出る"), judge(all, need, 0.02), format!("全員が降りる割合 {}、損益分岐 {}", pct(all), pct(need)));
         } else if let Some(r) = opp {
             let next = match chart.kind {
                 "vs_limp" => "vs_iso",
@@ -1110,7 +1122,7 @@ pub fn party(g: &Guess, chart: &Chart, cards: [Card; 2], foe: &[f32], pot: f32, 
         check(&mut checks, (id, Some(a), &[all, need]), &format!("{n}は{}だけで利益が出る", if many > 1 { "全員が降りる" } else { "フォールド" }), judge(all, need, 0.02), format!("全員が降りる割合 {}、損益分岐 {}", pct(all), pct(need)));
         let _ = writeln!(resp, "- {n}: 全員が降りる割合 {}", pct(all));
         for r in &who {
-            let _ = writeln!(resp, "  - {} (前の人が全員降りた時): 降りる {} / 受ける {} / 上げ返す {}{}", SEATS[r.seat], pct(r.mix[0].2), pct(r.mix[1].2), pct(r.mix[2].2), r.called.map_or(String::new(), |e| format!("、受けた時の勝率 {}", pct(e))));
+            let _ = writeln!(resp, "  - {} (前の人が全員降りた時): 降りる {} / 受ける {} / 上げ返す {}{}", SEATS[r.seat], pct(r.mix[0].2), pct(r.mix[1].2), pct(r.mix[2].2), r.called.map_or(String::new(), |e| format!("、コールされた時の勝率 {}", pct(e))));
         }
     }
     let replies = g

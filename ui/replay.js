@@ -1,5 +1,6 @@
 /* ハンドの記録から、見せる場面 (コマ) を 1 つずつ組み立てる。
    同じハンドの後のほうの記録から作ったコマは、前の記録のコマで必ず始まる。 */
+import { tr } from './i18n.js';
 import { rank } from './board.js';
 const CARDS = { preflop: 0, flop: 3, turn: 4, river: 5 };
 const ORDER = ['preflop', 'flop', 'turn', 'river'];
@@ -77,7 +78,7 @@ export const TIME = {
   deal: [0, 900], fold: [150, 230], check: [190, 290], call: [190, 150], limp: [190, 150], bet: [240, 260], raise: [240, 280], allin: [260, 520],
   gather: [40, 190], board: [0, 230], reveal: [120, 800], win: [160, 1050],
 };
-export const SPEEDS = { slow: ['ゆっくり', 1.8], normal: ['標準', 1.2], fast: ['速い', 0.6], off: ['動きなし', 0] };
+export const SPEEDS = { slow: [tr('ゆっくり'), 1.8], normal: [tr('標準'), 1.2], fast: [tr('速い'), 0.6], off: [tr('動きなし'), 0] };
 /** 自分が降りた後は、選ぶ操作がなく見るだけになる。誰が何をしたかを目で追えるように、さらにこの倍率だけ時間をかける */
 export const WATCH = 1.5;
 
@@ -99,7 +100,7 @@ export function loosed(v) {
 /** 採点した判断と採点しなかった判断を、打った順に並べる。i = 判断の番号、l = 採点しなかった判断の番号 */
 export const decisions = (v) => [...judged(v).map((at, i) => ({ at, i, r: v.records[i] })), ...loosed(v).map((at, l) => ({ at, l, x: v.loose[l] }))].sort((a, b) => a.at - b.at);
 /** 採点しなかった理由 */
-export const whyLoose = (x) => (x.why === 'callers' ? '先にコールした人がいるプリフロップです。0.1.4 までの版で打ったハンドなので、採点していません。' : x.why === 'multi' ? `${x.players} 人が残るポットでした。この記録を付けた版では、3 人以上の判断を採点していません。` : '前のベットやレイズをした相手より先に打つ番です。計算ではチェックだけを扱い、比べる手がないので、採点していません。');
+export const whyLoose = (x) => (x.why === 'callers' ? tr('先にコールした人がいるプリフロップです。0.1.4 までの版で打ったハンドなので、採点していません。') : x.why === 'multi' ? tr`${x.players} 人が残るポットでした。この記録を付けた版では、3 人以上の判断を採点していません。` : tr('前のベットやレイズをした相手より先に打つ番です。計算ではチェックだけを扱い、比べる手がないので、採点していません。'));
 
 /** 判断ごとの、その直前の場面。見つからなければ -1 */
 export const momentsOf = (v, frames) => judged(v).map((i) => frames.findIndex((f) => f.i === i) - 1);

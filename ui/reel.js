@@ -1,5 +1,6 @@
 /* ハンドの見返しに使う時間軸。帯のどこを押しても、つかんで動かしても、一番近い場面へ移る。
    動かしている間に作り直さないこと。作り直すと、つかんでいる状態が切れて 1 場面しか進まなくなる。 */
+import { tr } from './i18n.js';
 import { el } from './common.js';
 
 /** 場面の種類ごとの幅。自分の番は狙いやすいように広く、チップを集めるだけの場面は狭くする */
@@ -19,7 +20,7 @@ export function makeReel({ frames, groups, marks, caption, go }) {
   const css = (x) => `left:${x * 100}%`;
 
   const thumb = el('div.thumb'), done = el('div.done'), tip = el('div.tip', { hidden: true });
-  const track = el('div.track', { role: 'slider', tabIndex: 0, 'aria-label': '見返す場面', 'aria-valuemin': 1, 'aria-valuemax': n },
+  const track = el('div.track', { role: 'slider', tabIndex: 0, 'aria-label': tr('見返す場面'), 'aria-valuemin': 1, 'aria-valuemax': n },
     groups.map((g, i) => el('div.part', { style: `left:${edge[g.from] * 100}%;width:${((i + 1 < groups.length ? edge[groups[i + 1].from] : 1) - edge[g.from]) * 100}%` }, el('span', null, g.name))),
     done, frames.map((f, k) => !marks.has(k) && el('i.tick', { style: css(mid(k)) })),
     [...marks].map(([k, m]) => el('i.mark' + (m.cls ? '.' + m.cls : ''), { style: css(mid(k)) })), thumb, tip);

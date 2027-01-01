@@ -1,13 +1,14 @@
+import { tr, tx, show } from './i18n.js';
 import { withTerms } from './terms.js';
 export const invoke = (cmd, args) => window.__TAURI__.core.invoke(cmd, args);
 export const SEATS = ['UTG', 'HJ', 'CO', 'BTN', 'SB', 'BB'];
 /** 相手の呼び名。番号は対戦を通して変わらない (席の名前は毎ハンド回る)。at = 今の席も添える */
-export const foe = (x, at = false) => (x.hero ? 'あなた' : `相手 ${x.player}${at ? ` (${x.name})` : ''}`);
+export const foe = (x, at = false) => (x.hero ? tr('あなた') : tr`相手 ${x.player}${at ? ` (${x.name})` : ''}`);
 export const RANKS = 'AKQJT98765432';
 const SUIT = ['♣', '♦', '♥', '♠'];
-export const STREET = { preflop: 'プリフロップ', flop: 'フロップ', turn: 'ターン', river: 'リバー' };
-export const ACTION = { fold: 'フォールド', check: 'チェック', call: 'コール', limp: 'リンプ', bet: 'ベット', raise: 'レイズ', allin: 'オールイン' };
-export const GRADE = { unsure: '保留', best: '最善', good: '良い', inaccuracy: '不正確', mistake: 'ミス', blunder: '大きなミス' };
+export const STREET = { preflop: tr('プリフロップ'), flop: tr('フロップ'), turn: tr('ターン'), river: tr('リバー') };
+export const ACTION = { fold: tr('フォールド'), check: tr('チェック'), call: tr('コール'), limp: tr('リンプ'), bet: tr('ベット'), raise: tr('レイズ'), allin: tr('オールイン') };
+export const GRADE = { unsure: tr('保留'), best: tr('最善'), good: tr('良い'), inaccuracy: tr('不正確'), mistake: tr('ミス'), blunder: tr('大きなミス') };
 
 /** el('div.cls', {onclick}, ...children) */
 export function el(tag, props, ...kids) {
@@ -17,10 +18,9 @@ export function el(tag, props, ...kids) {
   for (const [k, v] of Object.entries(props || {})) {
     if (k.startsWith('on')) e.addEventListener(k.slice(2), v);
     else if (k === 'style') e.style.cssText = v;
-    else if (k in e) e[k] = v;
-    else e.setAttribute(k, v);
+    else { const w = typeof v === 'string' && k !== 'value' ? show(v) : v; if (k in e) e[k] = w; else e.setAttribute(k, w); }
   }
-  e.append(...kids.flat(Infinity).filter((x) => x !== null && x !== undefined && x !== false));
+  e.append(...kids.flat(Infinity).filter((x) => x !== null && x !== undefined && x !== false).map((x) => (typeof x === 'string' ? show(x) : x)));
   return e;
 }
 
@@ -49,15 +49,15 @@ export const combos = (c) => (Math.floor(c / 13) === c % 13 ? 6 : Math.floor(c /
 
 export function toast(msg) {
   const t = document.getElementById('toast');
-  t.textContent = msg;
+  t.textContent = show(msg);
   t.classList.add('on');
   clearTimeout(toast.t);
   toast.t = setTimeout(() => t.classList.remove('on'), 3500);
 }
-export const fail = (e) => toast(typeof e === 'string' ? e : e?.message || 'エラーが起きました');
+export const fail = (e) => toast(typeof e === 'string' ? e : e?.message || tr('エラーが起きました'));
 
 /** 手の種類の呼び名。計算側の区分のうち、そのままでは伝わりにくいものだけ言い換える */
-export const kindName = (n) => (n === 'それ以外のペア' ? 'トップペアより弱いペア' : n);
+export const kindName = (n) => (n === 'それ以外のペア' ? tr('トップペアより弱いペア') : tx(n));
 
 /** 一番良い手。好きな額で打った時は、比べる相手にした標準サイズも候補に入る */
 /** 比べる選択肢。額を自分で決めた判断 (own) は、普段の額だけで解いた表 (usual) と並べる。割合は、同じ表の中でだけ比べられる。
@@ -108,24 +108,25 @@ export function legend(names, amounts, totals, f) {
     el('span', null, el('i', { style: `background:${col[a]}` }), actionLabel(n, amounts[a], f) + (totals ? ' ' + pct(totals[a]) : ''))));
 }
 
-const VERDICT = { supported: '支持', refuted: '否定', unclear: '判断不能' };
+const VERDICT = { supported: tr('支持'), refuted: tr('否定'), unclear: tr('判断不能') };
 export const checkList = (checks) => el('ul.check', null, checks.map((c) =>
   el('li', null, el('b.' + c.verdict, null, VERDICT[c.verdict]), withTerms(c.claim), el('small', null, withTerms(c.detail)))));
 
 /** 局面データをコピーし、Claude を開く。URL には何も載せない */
-export function askClaude(prompt) {
+export function askClaude(text) {
+  const prompt = tx(text);
   const copy = async (open) => {
     try {
       await navigator.clipboard.writeText(prompt);
       if (open) await invoke('open_claude');
-      toast(open ? 'コピーしました。開いた Claude の入力欄に貼り付けて送信してください' : 'コピーしました');
+      toast(open ? tr('コピーしました。開いた Claude の入力欄に貼り付けて送信してください') : tr('コピーしました'));
     } catch (e) { fail(e); }
   };
   return el('div', null,
     el('div.row', null,
-      el('button.main', { onclick: () => copy(true) }, 'コピーして Claude を開く'),
-      el('button', { onclick: () => copy(false) }, 'コピーだけ')),
-    el('details', null, el('summary.dim', null, '渡す内容を見る'), el('pre.scroll', { style: 'white-space:pre-wrap;font-size:12px' }, prompt)));
+      el('button.main', { onclick: () => copy(true) }, tr('コピーして Claude を開く')),
+      el('button', { onclick: () => copy(false) }, tr('コピーだけ'))),
+    el('details', null, el('summary.dim', null, tr('渡す内容を見る')), el('pre.scroll', { style: 'white-space:pre-wrap;font-size:12px' }, prompt)));
 }
 
 export const store = {
@@ -150,7 +151,7 @@ export function parseRange(text) {
   for (const raw of text.split(/[\s,、]+/).filter(Boolean)) {
     const [t, f] = raw.split(':');
     const v = f === undefined ? 1 : Number(f);
-    const bad = () => { throw new Error(`「${raw}」を読み取れません`); };
+    const bad = () => { throw new Error(tr`「${raw}」を読み取れません`); };
     if (!(v >= 0 && v <= 1)) bad();
     const plus = t.endsWith('+');
     const [x, y] = (plus ? t.slice(0, -1) : t).split('-');

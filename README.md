@@ -2,7 +2,9 @@
 
 ノーリミットホールデムを、仮想の相手と対戦しながら学ぶ Windows / macOS アプリです。1 手ごとに均衡戦略と比べて採点し、「なぜそうなるか」を言葉で説明します。無料で、アカウントもサーバーも使いません。計算はすべて手元の PC で行います。
 
-*KINKO is a free, open source desktop app (Windows / macOS) for learning no-limit hold'em equilibrium strategy: play full hands against virtual opponents, get every decision graded by a built-in solver, and read why. No real money, no accounts, no servers. The interface is in Japanese.*
+**[English](README.en.md)** — *KINKO is a free, open source desktop app (Windows / macOS) for learning no-limit hold'em equilibrium strategy: play full hands against virtual opponents, get every decision graded by a built-in solver, and read why. No real money, no accounts, no servers. Available in English, Japanese, Chinese and Korean.*
+
+画面は、日本語・英語・中国語 (簡体字と繁体字)・韓国語で使えます。左下の欄で切り替えます。
 
 ![対戦画面。チェックした判断に「不正確 −0.74BB、正解はベット 8.3」と採点が付き、右側に理由が文章で出ている](docs/images/play.png)
 

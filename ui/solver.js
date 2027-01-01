@@ -1,3 +1,4 @@
+import { tr, trn } from './i18n.js';
 import { two, invoke, el, pc, cardText, num, pct, RANKS, SEATS, STREET, actionLabel, fail, cls, className, parseRange, rangeText, rangeShare, store, askClaude } from './common.js';
 import { charts } from './preflop.js';
 import { bandChart, explorer, fold, kindTable, mixBar, reasons, replyView } from './study.js';
@@ -7,7 +8,7 @@ import { withTerms } from './terms.js';
 
 const DEF = { board: [46, 23, 0], pot: 5.5, stack: 97.5, rake: 5, cap: 3, target: 0.5, donk: false,
   sizes: { flop: { bet: '50', raise: '60' }, turn: { bet: '75', raise: '60' }, river: { bet: '75', raise: '60' } }, oop: null, ip: null };
-const WHO = ['先に行動 (OOP)', '後に行動 (IP)'], SHORT = ['OOP', 'IP'];
+const WHO = [tr('先に行動 (OOP)'), tr('後に行動 (IP)')], SHORT = ['OOP', 'IP'];
 let s, root, timer, st = {}, path = [], labels = [], node = null, cell = null, why = null, side = 0, mode = 'edit', seq = 0, moving = false;
 /** 対戦の記録から渡された局面。{ r: 判断 } */
 let from = null;
@@ -19,7 +20,7 @@ export async function initSolver(r) {
   if (from) return;
   s = { ...structuredClone(DEF), ...store.get('solver', {}) };
   if (!s.oop) {
-    root.replaceChildren(el('p.dim', null, '準備しています…'));
+    root.replaceChildren(el('p.dim', null, tr('準備しています…')));
     try { await preset(3, 5, 'srp'); } catch (e) { return fail(e); }
   }
   if (!from) edit();
@@ -32,7 +33,7 @@ export async function openSpot(r) {
   s ||= { ...structuredClone(DEF), ...store.get('solver', {}) };
   root ||= document.getElementById('solver');
   mode = 'view'; node = null; cell = cls(...r.cards); why = null; path = []; labels = []; runs = null;
-  root.replaceChildren(el('h1', null, 'ソルバー'), el('p.dim', null, '対戦の場面を用意しています…'));
+  root.replaceChildren(el('h1', null, tr('ソルバー')), el('p.dim', null, tr('対戦の場面を用意しています…')));
   try {
     await invoke('solver_start', { req: { spot: r.spot, target: 0.2 } });
     st = { running: true };
@@ -66,7 +67,7 @@ async function preset(x, y, type) {
   const three = get(resp?.kind === 'vs_limp' ? 'vs_iso' : 'vs_3bet', x, y);
   const call = resp ? resp.actions.findIndex((a) => a === 'call' || a === 'check') : -1;
   const raise = resp ? resp.actions.indexOf('raise') : -1;
-  if (type === '3bet' ? !three || raise < 0 : call < 0) throw 'この条件の組み合わせは表にありません';
+  if (type === '3bet' ? !three || raise < 0 : call < 0) throw tr('この条件の組み合わせは表にありません');
   let [rx, ry, put] = [open, act(resp, call), resp.amounts[call]];
   if (type === '3bet') [rx, ry, put] = [mul(open, act(three, 1)), act(resp, raise), resp.amounts[raise]];
   const blind = (p) => (p === 4 ? 0.5 : p === 5 ? 1 : 0);
@@ -99,11 +100,11 @@ function edit() {
   const id = ++seq;
   const estimate = () => invoke('solver_estimate', { req: request() }).then((b) => {
     if (id !== seq) return;
-    mem.textContent = `必要メモリ 約 ${b > 1e9 ? (b / 1e9).toFixed(1) + 'GB' : Math.ceil(b / 1e6) + 'MB'}`;
-    err.textContent = b > 6e9 ? 'メモリをかなり使います。ベットサイズかレンジを減らすことをおすすめします。' : '';
+    mem.textContent = tr`必要メモリ 約 ${b > 1e9 ? (b / 1e9).toFixed(1) + 'GB' : Math.ceil(b / 1e6) + 'MB'}`;
+    err.textContent = b > 6e9 ? tr('メモリをかなり使います。ベットサイズかレンジを減らすことをおすすめします。') : '';
   }, (e) => { if (id === seq) { mem.textContent = ''; err.textContent = e; } });
   const n = (label, key, props = {}) => el('label', null, el('span', null, withTerms(label)), el('input', { type: 'number', value: s[key], ...props, onchange: (e) => { s[key] = +e.target.value; estimate(); } }));
-  const size = (k, t) => ['bet', 'raise'].map((w) => el('label', null, el('span', null, `${t}の${w === 'bet' ? 'ベット' : 'レイズ'} (%)`), el('input', { value: s.sizes[k][w], placeholder: 'なし', onchange: (e) => { s.sizes[k][w] = e.target.value; estimate(); } })));
+  const size = (k, t) => ['bet', 'raise'].map((w) => el('label', null, el('span', null, tr`${t}の${w === 'bet' ? tr('ベット') : tr('レイズ')} (%)`), el('input', { value: s.sizes[k][w], placeholder: tr('なし'), onchange: (e) => { s.sizes[k][w] = e.target.value; estimate(); } })));
   let paint = null;
   const share = el('span', null, pct(rangeShare(range)));
   const text = el('textarea', { rows: 3, style: 'width:100%;max-width:560px', value: rangeText(range), onchange: (e) => { try { const w = parseRange(e.target.value); s[side ? 'ip' : 'oop'] = w; edit(); } catch (x) { fail(x); } } });
@@ -118,10 +119,10 @@ function edit() {
   const seat = (k, a) => el('select', { onchange: (e) => { pick[k] = +e.target.value; } }, a.map((i) => el('option', { value: i, selected: i === pick[k] }, SEATS[i])));
   const all = (v) => { s[side ? 'ip' : 'oop'] = new Array(169).fill(v); edit(); };
   const start = el('button.main', { onclick: async () => {
-    start.disabled = true; start.textContent = '準備中…';
+    start.disabled = true; start.textContent = tr('準備中…');
     try { store.set('solver', s); await invoke('solver_start', { req: request() }); from = null; path = []; labels = []; cell = why = runs = null; mode = 'view'; st = { running: true }; await load(); poll(); }
-    catch (e) { err.textContent = e; start.disabled = false; start.textContent = '計算を始める'; }
-  } }, '計算を始める');
+    catch (e) { err.textContent = e; start.disabled = false; start.textContent = tr('計算を始める'); }
+  } }, tr('計算を始める'));
   // 同じ条件で、代表的なフロップをまとめて解く。誤差は 1% までにして、待ち時間を短くする
   const many = (keep = false) => {
     mode = 'flops'; seq++;
@@ -131,21 +132,21 @@ function edit() {
       try { await invoke('solver_start', { req: request() }); await load(); poll(); } catch (e) { fail(e); edit(); }
     } });
   };
-  root.replaceChildren(el('h1', null, 'ソルバー'), el('p.dim', null, withTerms('ボードと両者のレンジを決めると、お互いに最善を尽くした時の打ち方を計算します。対戦や復習の分析にある「ソルバーで続きを調べる」からも開けます。')), el('div.split', null,
-    el('section', null, el('h2', null, `ボード (3〜5 枚)`), el('div.row', { style: 'margin-bottom:8px' }, s.board.map((c) => pc(c, true))),
+  root.replaceChildren(el('h1', null, tr('ソルバー')), el('p.dim', null, withTerms(tr('ボードと両者のレンジを決めると、お互いに最善を尽くした時の打ち方を計算します。対戦や復習の分析にある「ソルバーで続きを調べる」からも開けます。'))), el('div.split', null,
+    el('section', null, el('h2', null, tr`ボード (3〜5 枚)`), el('div.row', { style: 'margin-bottom:8px' }, s.board.map((c) => pc(c, true))),
       deck((c) => { const i = s.board.indexOf(c); if (i >= 0) s.board.splice(i, 1); else if (s.board.length < 5) s.board.push(c); edit(); }, s.board),
-      el('h2', null, withTerms('レンジ')),
-      el('div.row', null, WHO.map((t, i) => el('button', { 'aria-pressed': String(i === side), onclick: () => { side = i; edit(); } }, t)), share, el('button', { onclick: () => all(0) }, '全部消す'), el('button', { onclick: () => all(1) }, '全部入れる')),
-      el('p.dim', null, 'クリックやドラッグで塗るか、下の欄に「22+, A5s+, T9o:0.5」のように入力します。'), grid, text),
-    el('section.panel', null, el('h2', null, 'プリフロップ表から読み込む'),
-      el('div.row', null, seat('x', [0, 1, 2, 3, 4]), 'のオープンに', seat('y', [1, 2, 3, 4, 5]), 'が',
-        el('select', { onchange: (e) => { pick.t = e.target.value; } }, el('option', { value: 'srp' }, 'コール'), el('option', { value: '3bet' }, '3ベットしてコールされる')),
-        el('button', { onclick: async () => { if (pick.y <= pick.x) return fail('後ろの席を選んでください'); try { await preset(pick.x, pick.y, pick.t); edit(); } catch (e) { fail(e); } } }, '読み込む')),
-      el('div.form', { style: 'grid-template-columns:1fr 1fr' }, n('ポット (BB)', 'pot', { step: 0.5 }), n('残りスタック (BB)', 'stack', { step: 0.5 }), n('レーキ (%)', 'rake', { step: 0.5 }), n('レーキ上限 (BB)', 'cap', { step: 0.5 }),
-        size('flop', 'フロップ'), size('turn', 'ターン'), size('river', 'リバー'), n('目標の誤差 (ポットの %)', 'target', { step: 0.1, min: 0.05 }),
-        el('label.check', null, el('input', { type: 'checkbox', checked: s.donk, onchange: (e) => { s.donk = e.target.checked; estimate(); } }), '主導権のない側の先打ちを含める')),
+      el('h2', null, withTerms(tr('レンジ'))),
+      el('div.row', null, WHO.map((t, i) => el('button', { 'aria-pressed': String(i === side), onclick: () => { side = i; edit(); } }, t)), share, el('button', { onclick: () => all(0) }, tr('全部消す')), el('button', { onclick: () => all(1) }, tr('全部入れる'))),
+      el('p.dim', null, tr('クリックやドラッグで塗るか、下の欄に「22+, A5s+, T9o:0.5」のように入力します。')), grid, text),
+    el('section.panel', null, el('h2', null, tr('プリフロップ表から読み込む')),
+      el('div.row', null, trn`${seat('x', [0, 1, 2, 3, 4])}のオープンに${seat('y', [1, 2, 3, 4, 5])}が`,
+        el('select', { onchange: (e) => { pick.t = e.target.value; } }, el('option', { value: 'srp' }, tr('コール')), el('option', { value: '3bet' }, tr('3ベットしてコールされる'))),
+        el('button', { onclick: async () => { if (pick.y <= pick.x) return fail(tr('後ろの席を選んでください')); try { await preset(pick.x, pick.y, pick.t); edit(); } catch (e) { fail(e); } } }, tr('読み込む'))),
+      el('div.form', { style: 'grid-template-columns:1fr 1fr' }, n(tr('ポット (BB)'), 'pot', { step: 0.5 }), n(tr('残りスタック (BB)'), 'stack', { step: 0.5 }), n(tr('レーキ (%)'), 'rake', { step: 0.5 }), n(tr('レーキ上限 (BB)'), 'cap', { step: 0.5 }),
+        size('flop', tr('フロップ')), size('turn', tr('ターン')), size('river', tr('リバー')), n(tr('目標の誤差 (ポットの %)'), 'target', { step: 0.1, min: 0.05 }),
+        el('label.check', null, el('input', { type: 'checkbox', checked: s.donk, onchange: (e) => { s.donk = e.target.checked; estimate(); } }), tr('主導権のない側の先打ちを含める'))),
       el('div.row', null, start, mem), err,
-      el('hr'), el('h2', null, 'フロップをまとめて比べる'), el('p.dim', null, 'ボードは使わず、代表的な 24 種類のフロップを続けて解きます。どんなフロップで攻めるのかを、1 つの表で見比べられます。'), el('button', { onclick: () => many(true) }, '24 種類のフロップで計算する'))));
+      el('hr'), el('h2', null, tr('フロップをまとめて比べる')), el('p.dim', null, tr('ボードは使わず、代表的な 24 種類のフロップを続けて解きます。どんなフロップで攻めるのかを、1 つの表で見比べられます。')), el('button', { onclick: () => many(true) }, tr('24 種類のフロップで計算する')))));
   estimate();
 }
 
@@ -168,7 +169,7 @@ async function poll() {
   } catch (e) { fail(e); }
   timer = setTimeout(poll, 500);
 }
-const progress = () => `${st.running ? '計算中' : '計算終了'}　${st.iterations || 0} 回・${num(st.seconds || 0)} 秒　誤差 ${st.exploitability == null ? '測定中' : `ポットの ${st.exploitability.toFixed(2)}%`}${st.running && (st.exploitability == null || st.exploitability > 2) ? '　まだ途中の答えです。数字は大きく動きます' : ''}`;
+const progress = () => tr`${st.running ? tr('計算中') : tr('計算終了')}　${st.iterations || 0} 回・${num(st.seconds || 0)} 秒　誤差 ${st.exploitability == null ? tr('測定中') : tr`ポットの ${st.exploitability.toFixed(2)}%`}${st.running && (st.exploitability == null || st.exploitability > 2) ? tr('　まだ途中の答えです。数字は大きく動きます') : ''}`;
 
 async function load(quiet) {
   const id = ++seq;
@@ -220,32 +221,32 @@ function show() {
     const each = names.map((_, a) => avg(me, (h) => h.action_ev[a]));
     const explain = async (h) => { try { why = { ...(await invoke('solver_explain', { path: node.path, cards: h.cards, history: node.labels })), cards: h.cards }; show(); } catch (e) { fail(e); } };
     body = el('div.split.wide', null, el('section', null,
-      el('h2', null, `${WHO[me]}の番`), el('div.acts', { style: 'justify-content:flex-start;margin:4px 0 10px' }, acts.map(([a, x], k) => el(`button.a-${a}`, { title: 'この行動の後を見る', onclick: () => go({ action: k }, `${SHORT[me]} ${actionLabel(a, x)}`) }, actionLabel(a, x)))),
+      el('h2', null, tr`${WHO[me]}の番`), el('div.acts', { style: 'justify-content:flex-start;margin:4px 0 10px' }, acts.map(([a, x], k) => el(`button.a-${a}`, { title: tr('この行動の後を見る'), onclick: () => go({ action: k }, `${SHORT[me]} ${actionLabel(a, x)}`) }, actionLabel(a, x)))),
       explorer({ names, amounts: acts.map((a) => a[1]), grid: node.grid, range: node.range, evs: rough ? [] : evs, eqs: byClass(i.hands[me], (h) => h.equity), foe: weightOf(i.hands[1 - me]), selected: cell, onpick: (c) => { cell = c; why = null; show(); } }),
-      fold('s-kinds', '手の種類ごとの打ち方', () => kindTable(node.kinds, choices, [SHORT[me], SHORT[1 - me]])), fold('s-bands', '両者の強さの分布', () => bandChart(node.bands, [SHORT[me], SHORT[1 - me]])),
-      fold('s-lab', '相手に癖がある時の打ち方', () => labView({ path: node.path, info: i, grid: node.grid, range: node.range, iterations: st.running ? Math.floor((st.iterations || 0) / 200) : 'done', error: err, names: [SHORT[me], SHORT[1 - me]], selected: cell, onpick: (c) => { cell = c; why = null; show(); } })),
-      fold('s-each', '全部の手で同じ行動をとったら', () => [el('table', null, acts.map(([a, x], k) => el('tr', null, el('td', null, actionLabel(a, x)), el('td', null, `${each[k].toFixed(2)}BB`)))), el('p.dim', null, withTerms(`レンジ全体で 1 つの行動だけを選んだ場合の平均 EV です。均衡どおりに混ぜると ${avg(me, (h) => h.ev).toFixed(2)}BB。1 つに決めても損が小さければ、覚えやすい簡単な打ち方で済みます。計算誤差 (約 ${err.toFixed(2)}BB) より小さい差は、差とみなさないでください。`))])),
-    el('section.panel', null, cell === null ? el('p.dim', null, '表のハンドを選ぶと、組み合わせごとの戦略と EV、理由の検証を見られます。') : [
-      el('h2', { style: 'margin-top:0' }, className(cell)), hs.length ? el('div.scroll', null, el('table', null, el('tr', null, ['', '勝率', 'EV', ...acts.map(([a, x]) => actionLabel(a, x)), ''].map((x) => el('th', null, x))),
+      fold('s-kinds', tr('手の種類ごとの打ち方'), () => kindTable(node.kinds, choices, [SHORT[me], SHORT[1 - me]])), fold('s-bands', tr('両者の強さの分布'), () => bandChart(node.bands, [SHORT[me], SHORT[1 - me]])),
+      fold('s-lab', tr('相手に癖がある時の打ち方'), () => labView({ path: node.path, info: i, grid: node.grid, range: node.range, iterations: st.running ? Math.floor((st.iterations || 0) / 200) : 'done', error: err, names: [SHORT[me], SHORT[1 - me]], selected: cell, onpick: (c) => { cell = c; why = null; show(); } })),
+      fold('s-each', tr('全部の手で同じ行動をとったら'), () => [el('table', null, acts.map(([a, x], k) => el('tr', null, el('td', null, actionLabel(a, x)), el('td', null, `${each[k].toFixed(2)}BB`)))), el('p.dim', null, withTerms(tr`レンジ全体で 1 つの行動だけを選んだ場合の平均 EV です。均衡どおりに混ぜると ${avg(me, (h) => h.ev).toFixed(2)}BB。1 つに決めても損が小さければ、覚えやすい簡単な打ち方で済みます。計算誤差 (約 ${err.toFixed(2)}BB) より小さい差は、差とみなさないでください。`))])),
+    el('section.panel', null, cell === null ? el('p.dim', null, tr('表のハンドを選ぶと、組み合わせごとの戦略と EV、理由の検証を見られます。')) : [
+      el('h2', { style: 'margin-top:0' }, className(cell)), hs.length ? el('div.scroll', null, el('table', null, el('tr', null, ['', tr('勝率'), 'EV', ...acts.map(([a, x]) => actionLabel(a, x)), ''].map((x) => el('th', null, x))),
         hs.map((h) => el('tr' + (why && cls(...why.cards) === cell && why.cards.every((c) => h.cards.includes(c)) ? '.chosen' : ''), null, el('td', null, h.cards.map((c) => pc(c))), el('td', null, pct(h.equity, 0)), el('td', null, ev(h.ev)), h.strategy.map((f, a) => el('td', { title: `EV ${two(h.action_ev[a])}` }, pct(f, 0), el('small.dim', { style: 'display:block' }, ev(h.action_ev[a])))),
-          el('td', null, el('button', { onclick: () => explain(h) }, '理由')))))) : el('p.dim', null, 'レンジに含まれていません。'),
-      hs.length > 0 && el('p.dim', null, '割合の下の数字は、その行動の EV (BB) です。'),
+          el('td', null, el('button', { onclick: () => explain(h) }, tr('理由'))))))) : el('p.dim', null, tr('レンジに含まれていません。')),
+      hs.length > 0 && el('p.dim', null, tr('割合の下の数字は、その行動の EV (BB) です。')),
       why && whyView(why, choices, hs)]));
   } else if (i.kind === 'chance') body = runoutView(i);
-  else body = el('p', null, i.kind === 'fold' ? 'フォールドで終了しました。' : 'ショーダウンです。');
-  root.replaceChildren(el('div.row', { style: 'justify-content:space-between' }, el('h1', null, 'ソルバー'),
-    el('div.row', null, el('span', { id: 'progress' }, progress()), st.running && el('button', { onclick: () => invoke('solver_stop') }, '止める'), el('button', { onclick: () => { invoke('solver_stop'); if (from) { toForm(from); from = null; } edit(); } }, '条件を変える'))),
-  ...(from ? [el('p.note', null, `対戦の場面 (${STREET[from.r.street]}、${SEATS[from.r.pos]} 対 ${SEATS[from.r.versus]}) を、同じ条件で計算し直しています。別に計算するので、数字は記録とわずかに変わります。`)] : []),
-  el('div.row.crumbs', { style: 'margin-bottom:10px' }, [['最初', 0], ...labels.map((l, k) => [l, k + 1])].map(([t, k]) => el('button', { onclick: () => { path.length = labels.length = k; cell = why = null; load().catch(fail); } }, t))),
-  el('div.row', { style: 'margin-bottom:12px' }, i.board.map((c) => pc(c, true)), el('b', null, `ポット ${num(i.pot)}BB`), ...[0, 1].map((p) => el('span.dim', null, `${SHORT[p]}: 勝率 ${pct(avg(p, (h) => h.equity))}・EV ${ev(avg(p, (h) => h.ev))}・残り ${num(i.stacks[p])}`))),
+  else body = el('p', null, i.kind === 'fold' ? tr('フォールドで終了しました。') : tr('ショーダウンです。'));
+  root.replaceChildren(el('div.row', { style: 'justify-content:space-between' }, el('h1', null, tr('ソルバー')),
+    el('div.row', null, el('span', { id: 'progress' }, progress()), st.running && el('button', { onclick: () => invoke('solver_stop') }, tr('止める')), el('button', { onclick: () => { invoke('solver_stop'); if (from) { toForm(from); from = null; } edit(); } }, tr('条件を変える')))),
+  ...(from ? [el('p.note', null, tr`対戦の場面 (${STREET[from.r.street]}、${SEATS[from.r.pos]} 対 ${SEATS[from.r.versus]}) を、同じ条件で計算し直しています。別に計算するので、数字は記録とわずかに変わります。`)] : []),
+  el('div.row.crumbs', { style: 'margin-bottom:10px' }, [[tr('最初'), 0], ...labels.map((l, k) => [l, k + 1])].map(([t, k]) => el('button', { onclick: () => { path.length = labels.length = k; cell = why = null; load().catch(fail); } }, t))),
+  el('div.row', { style: 'margin-bottom:12px' }, i.board.map((c) => pc(c, true)), el('b', null, tr`ポット ${num(i.pot)}BB`), ...[0, 1].map((p) => el('span.dim', null, tr`${SHORT[p]}: 勝率 ${pct(avg(p, (h) => h.equity))}・EV ${ev(avg(p, (h) => h.ev))}・残り ${num(i.stacks[p])}`))),
   body);
 }
 
 function whyView(w, choices, hs) {
   const h = hs.find((x) => w.cards.every((c) => x.cards.includes(c)));
   const best = h ? h.action_ev.indexOf(Math.max(...h.action_ev)) : 0;
-  return el('div.study', null, el('h2', null, w.cards.map((c) => pc(c)), ' はなぜこう打つのか'), reasons(w.checks, choices, { best, others: true }), w.facts.replies.length > 0 && [el('h2', null, '相手はどう応じるか'), replyView(w.facts, choices, { best })],
-    fold('claude', 'Claude に解説してもらう', () => askClaude(w.prompt)));
+  return el('div.study', null, el('h2', null, trn`${w.cards.map((c) => pc(c))} はなぜこう打つのか`), reasons(w.checks, choices, { best, others: true }), w.facts.replies.length > 0 && [el('h2', null, tr('相手はどう応じるか')), replyView(w.facts, choices, { best })],
+    fold('claude', tr('Claude に解説してもらう'), () => askClaude(w.prompt)));
 }
 
 /** 次のカードを選ぶ。カードごとに、その後の打ち方と有利不利の変わり方を先に見せる */
@@ -253,21 +254,21 @@ function runoutView(i) {
   const box = el('section'), key = JSON.stringify(path);
   const draw = () => {
     const v = runs?.key === key ? runs.list : null, avg = (p, f) => { let a = 0, b = 0; for (const h of i.hands[p]) { const w = h.weight * h.matchups; a += w * f(h); b += w; } return b ? a / b : 0; };
-    if (!v) { box.replaceChildren(el('h2', null, '次のカードを選ぶ'), deck((c) => go({ card: c }, cardText(c)), [], i.board), el('p.dim', null, 'カードごとの打ち方をまとめています…')); return; }
+    if (!v) { box.replaceChildren(el('h2', null, tr('次のカードを選ぶ')), deck((c) => go({ card: c }, cardText(c)), [], i.board), el('p.dim', null, tr('カードごとの打ち方をまとめています…'))); return; }
     const base = avg(0, (h) => h.equity), first = v[0].player, attack = (r) => r.mix.filter((m) => ['bet', 'raise', 'allin'].includes(m[0])).reduce((x, m) => x + m[2], 0);
-    const by = new Map(v.map((r) => [r.card, r])), read = el('p.read', null, 'カードにカーソルを置くと詳しい数字、押すとそのカードの先へ進みます。');
-    const tell = (r) => read.replaceChildren(pc(r.card), ` ${SHORT[r.player]} は ${r.mix.filter((m) => m[2] > 0.005).map(([a, x, w]) => `${actionLabel(a, x)} ${pct(w, 0)}`).join('、') || '行動なし'}。勝率 OOP ${pct(r.equity[0], 0)} / IP ${pct(r.equity[1], 0)}、EV OOP ${two(r.ev[0])} / IP ${two(r.ev[1])}`);
+    const by = new Map(v.map((r) => [r.card, r])), read = el('p.read', null, tr('カードにカーソルを置くと詳しい数字、押すとそのカードの先へ進みます。'));
+    const tell = (r) => read.replaceChildren(pc(r.card), tr` ${SHORT[r.player]} は ${r.mix.filter((m) => m[2] > 0.005).map(([a, x, w]) => `${actionLabel(a, x)} ${pct(w, 0)}`).join(tr('、')) || tr('行動なし')}。勝率 OOP ${pct(r.equity[0], 0)} / IP ${pct(r.equity[1], 0)}、EV OOP ${two(r.ev[0])} / IP ${two(r.ev[1])}`);
     const tile = (c) => {
       const r = by.get(c);
       if (!r) return el('div.none', null, cardText(c));
       const d = r.equity[0] - base, a = attack(r), [rgb, k] = colour === 'act' ? ['236,159,69', a] : [d >= 0 ? '42,120,214' : '216,98,47', Math.min(1, Math.abs(d) / 0.12)];
       return el('button', { style: `background:linear-gradient(rgba(${rgb},${(0.06 + 0.8 * k).toFixed(2)}),rgba(${rgb},${(0.06 + 0.8 * k).toFixed(2)})), var(--panel)`, onclick: () => go({ card: c }, cardText(c)), onmouseenter: () => tell(r), onfocus: () => tell(r) }, el('b.s' + (c & 3), null, cardText(c)), el('small', null, colour === 'act' ? pct(a, 0) : `${d >= 0 ? '+' : '−'}${Math.abs(d * 100).toFixed(0)}`));
     };
-    box.replaceChildren(el('h2', null, '次のカードを選ぶ'),
-      el('div.row', null, [['act', `${SHORT[first]} が攻める割合`], ['eq', 'OOP の勝率の変わり方']].map(([k, t]) => el('button', { 'aria-pressed': String(k === colour), onclick: () => { colour = k; draw(); } }, t))),
+    box.replaceChildren(el('h2', null, tr('次のカードを選ぶ')),
+      el('div.row', null, [['act', tr`${SHORT[first]} が攻める割合`], ['eq', tr('OOP の勝率の変わり方')]].map(([k, t]) => el('button', { 'aria-pressed': String(k === colour), onclick: () => { colour = k; draw(); } }, t))),
       el('div.runouts', null, [3, 2, 1, 0].flatMap((u) => [...RANKS].map((_, n) => tile((12 - n) * 4 + u)))), read,
-      el('p.dim', null, colour === 'act' ? `数字は、そのカードが開いた後に ${SHORT[first]} がベットする割合です。濃いほど攻めるカードです。` : `数字は、OOP の勝率が今 (${pct(base, 0)}) から何ポイント動くかです。青は OOP に、橙は IP に有利なカードです。`),
-      ...(st.running ? [el('p.dim', null, '計算の途中なので、数字はまだ動きます。')] : []), el('p', null, '全部のカードの平均'), mixBar(v[0].mix.map(([a, x], k) => [a, x, v.reduce((q, r) => q + (r.mix[k]?.[2] || 0), 0) / v.length])));
+      el('p.dim', null, colour === 'act' ? tr`数字は、そのカードが開いた後に ${SHORT[first]} がベットする割合です。濃いほど攻めるカードです。` : tr`数字は、OOP の勝率が今 (${pct(base, 0)}) から何ポイント動くかです。青は OOP に、橙は IP に有利なカードです。`),
+      ...(st.running ? [el('p.dim', null, tr('計算の途中なので、数字はまだ動きます。'))] : []), el('p', null, tr('全部のカードの平均')), mixBar(v[0].mix.map(([a, x], k) => [a, x, v.reduce((q, r) => q + (r.mix[k]?.[2] || 0), 0) / v.length])));
   };
   draw();
   if (runs?.key !== key) invoke('solver_runouts', { path: [...path] }).then((list) => { if (JSON.stringify(path) === key) { runs = { key, list }; draw(); } }, fail);

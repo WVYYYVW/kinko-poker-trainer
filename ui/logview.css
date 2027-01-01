@@ -1,6 +1,6 @@
 /* ログ表示の対戦画面。色は卓と共通で、文字は等幅にして桁を揃える */
 .console { flex: 1; min-width: 0; display: grid; grid-template-rows: auto minmax(0, 1fr) auto; container-type: inline-size; background: var(--bg);
-  font-family: Consolas, Menlo, "BIZ UDGothic", "Yu Gothic UI", "Hiragino Sans", monospace; font-size: 14px; line-height: 1.45; font-variant-numeric: tabular-nums; }
+  font-family: Consolas, Menlo, var(--wide), monospace; font-size: 14px; line-height: 1.45; font-variant-numeric: tabular-nums; }
 .console .plus { color: var(--good); } .console .minus { color: var(--bad); }
 .console small { font-size: 12px; }
 
@@ -77,7 +77,7 @@
 .cmd { display: flex; align-items: center; gap: 8px; margin-top: auto; border-top: 1px solid var(--line); padding-top: 7px; flex-wrap: wrap; } .cmd b { color: var(--good); }
 .cmd input { flex: 1 1 200px; min-width: 0; font: inherit; border: 0; background: none; padding: 3px 2px; border-radius: 3px; } .cmd input::placeholder { color: var(--dim); opacity: 1; font-size: 13px; }
 .cmd small { flex: 1 1 100%; color: var(--bad); } .cmd small:empty { display: none; }
-.console .pad { flex: none; width: 420px; font-family: "Yu Gothic UI", "Hiragino Sans", system-ui, sans-serif; } .console .pad:empty { display: none; }
+.console .pad { flex: none; width: 420px; font-family: var(--sans); } .console .pad:empty { display: none; }
 .console .pad .go { height: 56px; }
 .console .mark { position: absolute; right: 454px; top: 12px; z-index: 5; pointer-events: none; }
 .console .mark div { background: var(--panel); border: 1px solid var(--dim); border-radius: 6px; padding: 4px 14px; text-align: center; } .console .mark p { margin: 0; } .console .mark b { font-size: 18px; }

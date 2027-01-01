@@ -255,9 +255,17 @@ fn attempt(kind: &str, r: &mut Rng) -> Result<Option<Quiz>, String> {
             }
             Some(Quiz {
                 question: if push {
-                    format!("トーナメント、全員 8BB、アンティ 0.125BB。{} まで全員が降りました。どうしますか?", SEATS[s])
+                    if s == 0 {
+                        format!("トーナメント、全員 8BB、アンティ 0.125BB。{} のあなたが最初に行動します。どうしますか?", SEATS[s])
+                    } else {
+                        format!("トーナメント、全員 8BB、アンティ 0.125BB。{} まで全員が降りました。どうしますか?", SEATS[s])
+                    }
                 } else {
-                    format!("6 人のリングゲーム、100BB。{} まで全員が降りました。どうしますか?", SEATS[s])
+                    if s == 0 {
+                        format!("6 人のリングゲーム、100BB。{} のあなたが最初に行動します。どうしますか?", SEATS[s])
+                    } else {
+                        format!("6 人のリングゲーム、100BB。{} まで全員が降りました。どうしますか?", SEATS[s])
+                    }
                 },
                 cards: vec![(format!("{} ({})", SEATS[s], class_name(h)), class_cards(r, h))],
                 choices: strs(&["フォールド", if push { "オールイン" } else { "レイズ (オープン)" }]),

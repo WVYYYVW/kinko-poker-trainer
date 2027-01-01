@@ -1,5 +1,86 @@
 # 変わったこと
 
+## 0.1.7
+
+**5 つの言語で使えます**
+- 日本語に加えて、英語、中国語 (簡体字・繁体字)、韓国語で使えます。左下の地球のマークの欄で、いつでも切り替えられます。
+- 画面の文字だけでなく、レッスン、用語の説明、判断の理由、Claude に渡す文もその言語で出ます。
+- 記録と成績は、言語を変えてもそのまま残ります。前の対戦の分析も、選んだ言語で読めます。
+- ログ表示で文字を打って行動する時は、画面に出ている行動の名前もそのまま使えます。
+- 0.1.6 までを使っていた人は、日本語のまま開きます。初めて使う人は、パソコンの言語に合わせて開きます。
+
+**直した不具合**
+- 説明の中の BB、EV、ICM などが、用語の説明につながっていませんでした。
+- レッスンを全部終えた後、「今日」に「レッスン『undefined』」と出ていました。
+- 「今日」から始めた練習を終えると、「成績と復習」に移っていました。元の画面に戻るようにしました。
+- 分析を開いていると、ハンドの結果の金額が、右下の席に重なって出ていました。
+- 額を自分で決めた時に Claude へ渡す文で、行動の名前が英語の略称になっていました。
+- 最初に参加する場面で Claude へ渡す文に、相手として自分の席が書かれていました。
+
+### English
+
+**KINKO now speaks five languages**
+- You can use the app in English, Simplified Chinese, Traditional Chinese and Korean as well as Japanese. Switch at any time with the globe at the bottom left.
+- Everything is translated: the screens, the lessons, the glossary, the reasons for each decision, and the text you hand to Claude.
+- Your records and stats stay as they are when you change the language, and earlier matches are analyzed in the language you choose.
+- When you type actions in the log view, the action names you see on screen work too.
+- If you used 0.1.6 or earlier, the app opens in Japanese. On a new computer it opens in the language of your system.
+
+**Fixed**
+- BB, EV, ICM and similar words in explanations were not linked to the glossary.
+- After you finished every lesson, Today showed “undefined” as the next lesson.
+- Finishing a drill you started from Today took you to Stats & review. You now go back to where you started.
+- With the analysis panel open, the result of a hand overlapped the seat at the lower right.
+- When you were first to enter the pot, the text for Claude listed your own seat as the opponent.
+
+### 简体中文
+
+**支持 5 种语言**
+- 除日语外，现在还可以使用英语、简体中文、繁体中文和韩语。点左下角的地球图标旁的选项，随时都能切换。
+- 不只是界面文字，课程、术语说明、每次决策的理由，以及交给 Claude 的文本，都会以所选语言显示。
+- 切换语言后，记录和成绩保持不变。以前的对战也能用所选语言查看分析。
+- 在日志界面用文字输入行动时，也可以直接输入屏幕上显示的行动名称。
+- 用过 0.1.6 及更早版本的电脑，会继续以日语打开。首次使用时，会按系统语言打开。
+
+**修复的问题**
+- 说明中的 BB、EV、ICM 等词没有链接到术语说明。
+- 学完所有课程后，“今日”页面会把下一课显示成 “undefined”。
+- 从“今日”开始的练习结束后，会跳到别的页面。现在会回到原来的页面。
+- 打开分析栏时，一手牌的结果金额会和右下角的座位重叠。
+- 率先入池时，交给 Claude 的文本会把自己的座位写成对手。
+
+### 繁體中文
+
+**支援 5 種語言**
+- 除了日語，現在也能使用英語、簡體中文、繁體中文和韓語。用左下角地球圖示旁的選單，隨時都能切換。
+- 不只是介面文字，課程、術語說明、每個判斷的理由，以及交給 Claude 的文字，都會以所選語言顯示。
+- 切換語言後，紀錄和成績都會保留。以前的對戰也能用所選語言查看分析。
+- 在日誌畫面用文字輸入行動時，也可以直接輸入畫面上顯示的行動名稱。
+- 用過 0.1.6 或更早版本的電腦，會繼續以日語開啟。第一次使用時，會依系統語言開啟。
+
+**修正的問題**
+- 說明中的 BB、EV、ICM 等詞沒有連到術語說明。
+- 上完所有課程後，「今日」頁面會把下一課顯示成「undefined」。
+- 從「今日」開始的練習結束後，會跳到別的頁面。現在會回到原本的頁面。
+- 開啟分析欄時，一手牌的結果金額會和右下角的座位重疊。
+- 第一個入池時，交給 Claude 的文字會把自己的座位寫成對手。
+
+### 한국어
+
+**5개 언어를 지원합니다**
+- 일본어 외에 영어, 중국어 간체, 중국어 번체, 한국어로 사용할 수 있습니다. 왼쪽 아래 지구본 옆에서 언제든지 바꿀 수 있습니다.
+- 화면의 글자뿐 아니라 레슨, 용어 설명, 판단의 이유, Claude에게 전달하는 글도 선택한 언어로 나옵니다.
+- 언어를 바꿔도 기록과 성적은 그대로 남습니다. 이전 대전도 선택한 언어로 분석을 볼 수 있습니다.
+- 로그 화면에서 글자로 액션을 입력할 때, 화면에 보이는 액션 이름도 그대로 쓸 수 있습니다.
+- 0.1.6 이하 버전을 쓰던 컴퓨터에서는 일본어로 열립니다. 처음 사용할 때는 컴퓨터의 언어에 맞춰 열립니다.
+
+**수정한 문제**
+- 설명에 나오는 BB, EV, ICM 등이 용어 설명으로 연결되지 않았습니다.
+- 모든 레슨을 마치면 '오늘' 화면에 다음 레슨이 'undefined'로 표시되었습니다.
+- '오늘'에서 시작한 연습을 마치면 다른 화면으로 이동했습니다. 이제 원래 화면으로 돌아갑니다.
+- 분석 창을 열어 두면 핸드 결과 금액이 오른쪽 아래 자리와 겹쳐 보였습니다.
+- 처음으로 참여하는 상황에서 Claude에게 전달하는 글에 상대가 내 자리로 적혀 있었습니다.
+
 ## 0.1.6
 
 **相手に番号が付きました**

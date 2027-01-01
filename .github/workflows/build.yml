@@ -43,6 +43,8 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.targets }}
+      # 画面の言葉に、訳の抜けや差し込みの違いがないか
+      - run: node scripts/lang.mjs
       # 計算の正しさに関わるテスト。時間に左右される対戦のテストは手元で行う
       - run: >-
           cargo test --release --locked -p kinko-engine --lib --

@@ -5,8 +5,14 @@
   --bg: #eef0ee; --panel: #fbfcfb; --line: #d2d8d4; --text: #1d2522; --dim: #5c6a64; --felt: #dbe4de; --cell: #dfe4e1;
   --fold: #8a9bb0; --call: #246349; --bet: #eda650; --bet2: #d8622f; --allin: #571524;
   --good: #2f7d50; --warn: #a8650f; --bad: #b0353f; --card: #fff; --series1: #2a78d6; --series2: #eb6834;
-  font: 14px/1.55 "Yu Gothic UI", "Hiragino Sans", system-ui, sans-serif;
+  --sans: "Yu Gothic UI", "Hiragino Sans", system-ui, sans-serif; --wide: "BIZ UDGothic", "Yu Gothic UI", "Hiragino Sans";
+  font: 14px/1.55 var(--sans);
 }
+/* 漢字は言語ごとに形が違うので、その言語の字体を使う */
+:root:lang(en) { --sans: "Segoe UI", system-ui, sans-serif; }
+:root:lang(zh-CN) { --sans: "Microsoft YaHei UI", "PingFang SC", system-ui, sans-serif; --wide: "Microsoft YaHei UI", "PingFang SC"; }
+:root:lang(zh-TW) { --sans: "Microsoft JhengHei UI", "PingFang TC", system-ui, sans-serif; --wide: "Microsoft JhengHei UI", "PingFang TC"; }
+:root:lang(ko) { --sans: "Malgun Gothic", "Apple SD Gothic Neo", system-ui, sans-serif; --wide: "Malgun Gothic", "Apple SD Gothic Neo"; word-break: keep-all; }
 @media (prefers-color-scheme: dark) {
   :root {
     --bg: #171b19; --panel: #1f2522; --line: #37403b; --text: #e6ebe8; --dim: #9aa8a1; --felt: #25302b; --cell: #2b332f;
@@ -23,6 +29,8 @@ nav button { text-align: left; border: 0; background: none; padding: 9px 10px; }
 nav button[aria-current] { background: var(--cell); font-weight: 600; }
 nav [data-page=update] { margin-top: auto; color: var(--dim); } nav button.news { color: var(--text); font-weight: 600; }
 main .warn { color: var(--bad); } .auto { display: block; margin: 14px 0 4px; } #update .panel { margin-top: 18px; max-width: 760px; } #update .panel h3 { margin: 14px 0 4px; font-size: 15px; } #update .panel ul { margin: 0 0 8px; padding-left: 20px; } #update .wait { margin-top: 14px; }
+@media (max-height: 720px) { nav { padding-top: 12px; overflow-y: auto; } nav button { padding-block: 6px; } nav strong { padding-bottom: 8px; } }
+nav #lang { display: flex; align-items: center; gap: 6px; padding: 4px 8px 6px; } nav #lang select { flex: 1; min-width: 0; }
 nav small { color: var(--dim); padding: 0 8px; line-height: 1.5; }
 main { overflow: auto; padding: 20px 24px; }
 h1 { font-size: 20px; margin: 0 0 14px; }
@@ -256,8 +264,8 @@ table.loose { width: auto; min-width: 280px; margin: 4px 0 12px; }
 .progressline { height: 4px; border-radius: 2px; background: var(--cell); margin: 0 0 14px; } .progressline i { display: block; height: 100%; border-radius: 2px; background: var(--series1); }
 .scale { position: relative; height: 12px; margin: 26px 0 16px; border-radius: 6px; background: var(--cell); max-width: 640px; } .scale .band { position: absolute; top: 0; bottom: 0; border-radius: 6px; background: var(--series1); opacity: .35; } .scale .dot { position: absolute; top: -3px; width: 18px; height: 18px; margin-left: -9px; border-radius: 50%; background: var(--series1); border: 2px solid var(--panel); }
 .scale .lo, .scale .hi { position: absolute; top: -22px; color: var(--dim); } .scale .hi { right: 0; } .examsum { margin-top: 16px; max-width: 780px; }
-.examby { display: grid; gap: 8px; max-width: 560px; } .examby > div { display: grid; grid-template-columns: 8em 1fr 4em; gap: 12px; align-items: center; } .examby .track { height: 10px; background: var(--cell); border-radius: 5px; overflow: hidden; } .examby .track i { display: block; height: 100%; border-radius: 0 5px 5px 0; background: var(--series1); } .examby b { text-align: right; font-variant-numeric: tabular-nums; }
-.review > .missing button { grid-template-columns: 5.4em 7em 4.6em 1fr auto; } .bars .stack { display: flex; gap: 2px; height: 18px; } .bars .stack i.part0 { background: var(--call); border-radius: 0; } .bars .stack i.part2 { background: var(--bet2); } .bars > div:has(.stack) { grid-template-columns: 140px 1fr 96px; }
+.examby { display: grid; gap: 8px; max-width: 560px; } .examby > div { display: grid; grid-template-columns: 8em 1fr 4.6em; gap: 12px; align-items: center; white-space: nowrap; } .examby .track { height: 10px; background: var(--cell); border-radius: 5px; overflow: hidden; } .examby .track i { display: block; height: 100%; border-radius: 0 5px 5px 0; background: var(--series1); } .examby b { text-align: right; font-variant-numeric: tabular-nums; }
+.review > .missing button { grid-template-columns: 5.4em 8.2em 4.6em 1fr auto; } .bars .stack { display: flex; gap: 2px; height: 18px; } .bars .stack i.part0 { background: var(--call); border-radius: 0; } .bars .stack i.part2 { background: var(--bet2); } .bars > div:has(.stack) { grid-template-columns: 140px 1fr 96px; }
 .heat { display: grid; grid-template-columns: auto 1fr auto; gap: 0 10px; align-items: center; max-width: 360px; margin: 8px 0; color: var(--dim); } .heat i { height: 10px; border-radius: 5px; background: linear-gradient(90deg, rgb(216 98 47 / .95), rgb(216 98 47 / .08) 50%, rgb(42 120 214 / .08) 50%, rgb(42 120 214 / .95)); } .heat .mid { grid-column: 2; text-align: center; }
 .review.open:has(> .missing) { grid-template-columns: minmax(0, 540px) minmax(0, 640px); } .review > .missing button { min-width: 0; } @media (max-width: 1420px) { .review.open:has(> .missing) { grid-template-columns: minmax(0, 640px); } }
 .tier table { width: auto; min-width: 60%; } .tier tbody th { text-align: left; } .tier .now { color: var(--text); font-weight: 700; background: var(--cell); }

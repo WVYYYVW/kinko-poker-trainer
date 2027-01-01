@@ -2472,8 +2472,8 @@ impl Session {
         let extra = if usual.is_empty() {
             String::new()
         } else {
-            let list: Vec<String> = usual.iter().map(|c| format!("{}{} EV {:.2}BB 頻度 {:.0}%", c.action, if c.amount > 0.0 { format!(" {:.1}BB", c.amount) } else { String::new() }, c.ev, c.freq * 100.0)).collect();
-            format!("\n# 額についての補足\n学習者は額を自分で決めた。上の表は、上げる時にその額だけを使う場合の計算。普段の額だけで解いた時の選択肢は次のとおり (別の計算なので、計算誤差より小さい差は区別しない): {}\n", list.join("、"))
+            let list: String = usual.iter().map(|c| format!("- {}: EV {:.2}BB、頻度 {:.0}%\n", explain::name_of(&c.action, c.amount), c.ev, c.freq * 100.0)).collect();
+            format!("\n# 額についての補足\n学習者は額を自分で決めた。上の表は、上げる時にその額だけを使う場合の計算。普段の額だけで解いた時の選択肢は次のとおり (別の計算なので、計算誤差より小さい差は区別しない):\n{list}")
         };
         let margin = why.facts.margin;
         // error = 計算誤差 (BB)。別々に解いた結果どうしは、これを超えた差だけを損に数える。rough = 誤差が大きすぎて、最善も決められない

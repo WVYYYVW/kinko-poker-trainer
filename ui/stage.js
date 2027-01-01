@@ -1,5 +1,6 @@
 /* 卓の表示と動き。1200×700 の座標で組み、窓の大きさに合わせて全体を拡大・縮小する。
    要素は作り直さずに使い回すので、チップやカードの動きがコマをまたいで途切れない。 */
+import { tr, trc, show } from './i18n.js';
 import { el, num, pct, high, foe, SEATS, ACTION } from './common.js';
 import { TIME, WATCH, oddsAt } from './replay.js';
 
@@ -54,7 +55,7 @@ export class Stage {
     this.live = new Set();
     this.seats = new Map();
     this.k = 1;
-    this.pot = el('div.potbox', null, el('div.pile'), el('div.amount', null, el('small', null, 'ポット'), el('b')));
+    this.pot = el('div.potbox', null, el('div.pile'), el('div.amount', null, el('small', null, tr('ポット')), el('b')));
     this.board = el('div.boardrow', null, [0, 1, 2, 3, 4].map((i) => el('div.slot', { style: `left:${boardX(i)}px;top:${BOARD.y}px` })));
     this.plaque = el('div.plaque');
     this.odds = el('div.odds');
@@ -92,7 +93,7 @@ export class Stage {
         bet: el('div.bet', { style: `left:${at.bx}px;top:${at.by}px` }),
       };
       o.node = el('div.seat' + (x.hero ? '.hero' : ''), { style: `left:${at.x}px;top:${at.y}px` },
-        el('div.emblem' + (x.name.length > 3 ? '.long' : ''), null, el('b', null, x.name), x.hero ? el('small', null, 'あなた') : x.stats && el('small.no', null, foe(x))), o.stack, o.tag, o.role, button && el('div.button' + (at.x > 600 ? '.out' : ''), { title: 'ディーラーボタン' }, 'D'), !x.hero && x.stats && this.hud(x));
+        el('div.emblem' + (x.name.length > 3 ? '.long' : ''), null, el('b', null, x.name), x.hero ? el('small', null, tr('あなた')) : x.stats && el('small.no', null, `${trc('相手', '席の札')} ${x.player}`)), o.stack, o.tag, o.role, button && el('div.button' + (at.x > 600 ? '.out' : ''), { title: tr('ディーラーボタン') }, 'D'), !x.hero && x.stats && this.hud(x));
       this.seats.set(x.pos, o);
       this.people.append(o.node, o.bet);
       hole.style.left = (x.hero ? 600 : at.x + (at.x > 600 ? -72 : 72)) + 'px';
@@ -106,11 +107,11 @@ export class Stage {
   /** 観察できた傾向。席にカーソルを置くと出る */
   hud(x) {
     const s = x.stats, r = (a, b) => (b ? pct(a / b, 0) : '—');
-    return el('div.hud', null, el('b', null, `${foe(x)} の観察 (${s.hands} ハンド)`),
-      el('div', null, el('span', null, '自分から参加した'), el('b', null, r(s.entered, s.hands))),
-      el('div', null, el('span', null, '上げて参加した'), el('b', null, r(s.raised, s.hands))),
-      el('div', null, el('span', null, 'ベットに降りた'), el('b', null, r(s.folded, s.faced)), el('small', null, `${s.faced} 回中`)),
-      el('small', null, s.hands < 30 ? 'まだ少ないので、偶然の偏りが大きい数字です' : '判断の手がかりにできます'));
+    return el('div.hud', null, el('b', null, tr`${foe(x)} の観察 (${s.hands} ハンド)`),
+      el('div', null, el('span', null, tr('自分から参加した')), el('b', null, r(s.entered, s.hands))),
+      el('div', null, el('span', null, tr('上げて参加した')), el('b', null, r(s.raised, s.hands))),
+      el('div', null, el('span', null, tr('ベットに降りた')), el('b', null, r(s.folded, s.faced)), el('small', null, tr`${s.faced} 回中`)),
+      el('small', null, s.hands < 30 ? tr('まだ少ないので、偶然の偏りが大きい数字です') : tr('判断の手がかりにできます')));
   }
 
   // ---- 動きの道具
@@ -197,7 +198,7 @@ export class Stage {
       o.bet.dataset.x = s.bet;
       this.sum(o.stack, s.stack, '', true);
       o.tag.className = 'tag' + (s.last ? ' a-' + s.last : s.folded ? ' a-fold' : '');
-      o.tag.textContent = s.last ? ACTION[s.last] : s.folded ? 'フォールド' : '';
+      o.tag.textContent = s.last ? ACTION[s.last] : s.folded ? tr('フォールド') : '';
       o.node.classList.toggle('folded', s.folded);
       o.node.classList.toggle('winner', f.winners.includes(x.pos));
       this.setBet(o, s.bet);
@@ -208,7 +209,7 @@ export class Stage {
       const lost = over && f.open && !f.winners.includes(x.pos);
       [...o.hole.children].forEach((c) => { c.classList.toggle('up', !!up); c.classList.toggle('lose', lost); c.classList.remove('key'); });
       const m = f.open && !s.folded && x.made.find((q) => q.board === f.board);
-      if (!hush) o.role.textContent = m && !x.hero ? m.name : '';
+      if (!hush) o.role.textContent = m && !x.hero ? show(m.name) : '';
     }
     while (this.cards.length > f.board) this.cards.pop().remove();
     while (this.cards.length < f.board) {
@@ -224,7 +225,7 @@ export class Stage {
     const hero = v.seats.find((x) => x.hero);
     const who = over && f.open ? v.seats.find((x) => x.pos === (f.top.includes(hero.pos) ? hero.pos : f.top[0])) : f.seats.get(hero.pos).folded ? null : hero;
     const m = who?.made.find((q) => q.board === f.board);
-    this.plaque.textContent = m ? (over && f.open ? `${f.tie ? '引き分け' : `${foe(who, true)}${who.hero ? '' : ' '}の勝ち`}: ${m.name}` : m.name) : '';
+    this.plaque.textContent = m ? (over && f.open ? `${f.tie ? tr('引き分け') : who.hero ? tr('あなたの勝ち') : tr`${foe(who, true)} の勝ち`}${tr(': ')}${show(m.name)}` : show(m.name)) : '';
     this.plaque.classList.toggle('on', !!m);
     this.plaque.classList.toggle('win', over && !!m);
     const all = [...this.cards, ...(who ? this.seats.get(who.pos).hole.children : [])];
@@ -287,7 +288,7 @@ export class Stage {
       this.pop(o.tag);
       if (f.type === 'fold' || f.type === 'check') this.ring(f.type, 0, o.x.hero ? 1 : 0.75);
       if (f.type === 'fold') this.muck(o);
-      if (f.type === 'allin') this.cut('オールイン', this.sum(el('span'), now, '', true));
+      if (f.type === 'allin') this.cut(tr('オールイン'), this.sum(el('span'), now, '', true));
       if (now > before) {
         // 着くまでは、それまで出ていた分だけを置いておく
         this.setBet(o, before);
@@ -368,7 +369,7 @@ export class Stage {
     this.paint(f);
     for (const o of this.seats.values()) if (!o.x.hero && o.hole.classList.contains('open')) [...o.hole.children].forEach((c, i) => { this.flip(c, i * 90, 240); this.ring('flip', i * 90 + 60); });
     if (this.odds.classList.contains('on')) this.anim(this.odds, [{ opacity: 0, transform: 'translate(-50%,-50%) scaleX(.6)' }, { opacity: 1, transform: 'translate(-50%,-50%)' }], 260);
-    else this.cut('ショーダウン');
+    else this.cut(tr('ショーダウン'));
   }
 
   onWin(f) {

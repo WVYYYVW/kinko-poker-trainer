@@ -1,5 +1,6 @@
 /* ボードの読み方。自分の手が、どんな手に負けているかを、カードから数え上げて言葉にする */
-const MARK = ['クラブ', 'ダイヤ', 'ハート', 'スペード'], FACE = '23456789TJQKA';
+import { tr, trc } from './i18n.js';
+const MARK = [tr('クラブ'), tr('ダイヤ'), tr('ハート'), tr('スペード')], FACE = '23456789TJQKA';
 const face = (r) => (r === 8 ? '10' : FACE[r]);
 
 /** 5〜7 枚の強さ。大きいほど強い。上の桁が役 (8 ストレートフラッシュ … 0 役なし) */
@@ -40,28 +41,28 @@ export function danger(cards, board, shares = null) {
   const s = [0, 1, 2, 3].find((q) => board.filter((c) => (c & 3) === q).length >= 3);
   if (s !== undefined && win[5] && has('フラッシュ')) {
     const k = board.filter((c) => (c & 3) === s).length;
-    if (me === 5) out.push(`同じフラッシュでも、もっと高い${MARK[s]}を持つ相手には負けています`);
-    else out.push(k >= 4 ? `ボードに${MARK[s]}が ${k} 枚あるので、${MARK[s]}を 1 枚持っている相手はフラッシュです` : `ボードに${MARK[s]}が 3 枚あるので、${MARK[s]}を 2 枚持っている相手はフラッシュです`);
+    if (me === 5) out.push(tr`同じフラッシュでも、もっと高い${MARK[s]}を持つ相手には負けています`);
+    else out.push(k >= 4 ? tr`ボードに${MARK[s]}が ${k} 枚あるので、${MARK[s]}を 1 枚持っている相手はフラッシュです` : tr`ボードに${MARK[s]}が 3 枚あるので、${MARK[s]}を 2 枚持っている相手はフラッシュです`);
   }
   if (me <= 4 && win[4] && has('ストレート')) {
     // その 1 枚だけでストレートになる数字。札の種類によらず成り立つ時だけ数える
     const kinds = [...Array(13).keys()], own = (r) => free.filter((c) => c >> 2 === r);
     const solo = kinds.filter((r) => own(r).length && own(r).every((c) => kindOf(rank([c, ...board])) >= 4 && rank([c, ...board]) > mine));
-    if (solo.length) out.push(`ボードの並びから、${solo.reverse().map(face).join(' か ')} を 1 枚持っている相手は${me === 4 ? 'もっと高い' : ''}ストレートです`);
+    if (solo.length) out.push(tr`ボードの並びから、${solo.reverse().map(face).join(tr(' か '))} を 1 枚持っている相手は${me === 4 ? tr('もっと高い') : ''}ストレートです`);
     else {
       const duo = kinds.flatMap((a) => kinds.filter((b) => b < a).map((b) => [a, b])).filter(([a, b]) => own(a).some((c) => own(b).some((d) => c % 4 !== d % 4 && kindOf(rank([c, d, ...board])) === 4 && beats(c, d))));
-      if (duo.length && duo.length <= 3) out.push(`ボードの並びから、${duo.reverse().slice(0, 2).map(([a, b]) => `${face(a)} と ${face(b)}`).join('、')} を持っている相手は${me === 4 ? 'もっと高い' : ''}ストレートです`);
+      if (duo.length && duo.length <= 3) out.push(tr`ボードの並びから、${duo.reverse().slice(0, 2).map(([a, b]) => tr`${face(a)} と ${face(b)}`).join(trc('、', 'どれか'))} を持っている相手は${me === 4 ? tr('もっと高い') : ''}ストレートです`);
     }
   }
   const pair = [...new Set(board.map((c) => c >> 2))].filter((r) => board.filter((c) => c >> 2 === r).length === 2).sort((a, b) => b - a)[0];
   if (pair !== undefined && me < 6 && out.length < 2) {
-    if (me < 3 && win[3] && has('トリップス')) out.push(`ボードに ${face(pair)} が 2 枚あるので、${face(pair)} を 1 枚持っている相手はスリーカードです`);
-    else if (me >= 3 && win[6] && has('フルハウス')) out.push(`ボードに ${face(pair)} が 2 枚あるので、フルハウスになっている相手には負けています`);
+    if (me < 3 && win[3] && has('トリップス')) out.push(tr`ボードに ${face(pair)} が 2 枚あるので、${face(pair)} を 1 枚持っている相手はスリーカードです`);
+    else if (me >= 3 && win[6] && has('フルハウス')) out.push(tr`ボードに ${face(pair)} が 2 枚あるので、フルハウスになっている相手には負けています`);
   }
   // 1 つのペアしかない時は、それより高い札がボードにあるか
   if (me === 1 && !out.length && win[1]) {
     const p = Math.floor(mine / 16 ** 4) % 16, over = [...new Set(board.map((c) => c >> 2))].filter((r) => r > p).sort((a, b) => b - a);
-    if (over.length && has('トップペア', 'それ以外のペア')) out.push(`${face(p)} のペアは、ボードの ${over.map(face).join('・')} より低いので、${over.length > 1 ? 'そのどれか' : 'それ'}を 1 枚持っている相手に負けています`);
+    if (over.length && has('トップペア', 'それ以外のペア')) out.push(tr`${face(p)} のペアは、ボードの ${over.map(face).join(trc('・', '並び'))} より低いので、${over.length > 1 ? tr('そのどれか') : tr('それ')}を 1 枚持っている相手に負けています`);
   }
   return out.slice(0, 2);
 }

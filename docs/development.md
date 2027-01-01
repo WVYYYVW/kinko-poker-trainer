@@ -21,6 +21,17 @@ GitHub の Actions で `build` を手動実行すると、macOS 用の dmg と W
 | `ui/` | 画面 (HTML / CSS / JavaScript、ビルド不要) |
 | `docs/` | 精度、ビルド、アプリの署名の準備 |
 
+## 言葉
+
+画面の言葉は日本語が原文で、`ui/*.js` の中に `tr('…')` の形でそのまま書きます。ほかの言語の訳は `ui/lang/<言語>.json` にあり、原文をキーにして引きます。計算側 (`engine/`、`src-tauri/`) は日本語の文を返し、画面に出す時に `engine` の型へ当てはめて訳します。くわしい書き方は `ui/i18n.js` の初めにあります。
+
+```sh
+node scripts/lang.mjs         # 訳の抜け、余り、差し込みの違いを調べる
+node scripts/lang.mjs keys    # 原文の一覧と、使っている場所を出す
+```
+
+原文を足したり直したりしたら、どの言語の訳も直します。計算側の文を直した時は、前の言い方を `ui/i18n.js` の `before` に残します。前の版の対戦の記録には、前の言い方の文が入っているためです。言語を足すには、`ui/lang/` に JSON を 1 つ作り、`ui/i18n.js` の `LANGS`、`ui/style.css` の字体、`src-tauri/tauri.conf.json` のインストーラーの言語、`src-tauri/Info.plist` に加えます。[CHANGELOG.md](../CHANGELOG.md) は、日本語の後に `### English` のように言語の名前の見出しを付けて続けると、「アプリの更新」で使っている言語の分が出ます。
+
 ## データの作り直し
 
 - `engine/data/eq169.bin`: 169 種類どうしの正確な勝率表。`cargo run --release -p kinko-engine --bin gen_equity -- engine/data/eq169.bin` で作り直せます。

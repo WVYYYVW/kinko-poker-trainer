@@ -122,7 +122,11 @@ body.menu:has(#play.arena:not([hidden])) nav { display: flex; position: fixed; z
 .seat:hover { z-index: 8; } .seat:hover .hud { opacity: 1; }
 .hud div { display: flex; gap: 6px; } .hud div b { margin-left: auto; } .hud small { color: var(--dim); text-wrap: pretty; }
 
+/* 窓が狭い時も、選択肢の表が分析の欄からはみ出さないようにする */
+@media (max-width: 1140px) { .arena .drawer .compare > div { grid-template-columns: minmax(5.6em, 1.3fr) minmax(14px, 1fr) 5.2em 5.6em; gap: 6px; font-size: 13px; } }
+
 /* 操作盤 */
+.closing { display: flex; flex-wrap: wrap; gap: 4px 14px; align-items: center; justify-content: flex-end; width: 100%; } .closing .outcome { margin-right: auto; }
 .pad { right: 16px; bottom: 14px; width: 440px; display: flex; flex-direction: column; gap: 9px; align-items: flex-end; z-index: 4; }
 .pad .main { display: flex; gap: 9px; width: 100%; justify-content: flex-end; background: none; border: 0; }
 .pad .go, .pad .size { font-weight: 700; border-radius: 8px; transition: none; }
@@ -151,8 +155,10 @@ body.menu:has(#play.arena:not([hidden])) nav { display: flex; position: fixed; z
 .pad .ask { text-align: right; } .pad .ask b { display: block; font-size: 18px; } .pad .ask span { color: var(--dim); }
 .pad .wait { width: 340px; margin-bottom: 18px; }
 .decided { margin: 0; font-size: 13px; color: var(--dim); max-width: 420px; }
+/* 説明が長い時は席の上にかかるので、下が透けないようにする */
+.pad .decided { background: color-mix(in srgb, var(--bg) 88%, transparent); border-radius: 6px; padding: 1px 5px; }
 .outcome { display: flex; gap: 10px; align-items: baseline; } .outcome span { color: var(--dim); }
-.outcome b { font-size: 32px; line-height: 1; } .outcome .plus { color: var(--good); } .outcome .minus { color: var(--bad); }
+.outcome b { font-size: 28px; line-height: 1; } .outcome .plus { color: var(--good); } .outcome .minus { color: var(--bad); }
 .grades { display: flex; gap: 6px; }
 .grades button { padding: 3px 9px; font-size: 14px; font-weight: 700; white-space: nowrap; } .grades small { display: block; font-weight: 400; color: var(--dim); font-size: 11px; }
 

@@ -1,5 +1,6 @@
 /* 復習ドリル: 自分が損をした場面を、答えを伏せてもう一度解く。間をあけて出し直す。
    採点は記録に残っている計算結果で行うので、計算し直しは要らない */
+import { tr, trn } from './i18n.js';
 import { el, pc, high, store, STREET, ACTION, GRADE, SEATS, actionLabel, num, optionsOf as options } from './common.js';
 import { buildFrames, momentsOf, judged } from './replay.js';
 import { Stage } from './stage.js';
@@ -37,9 +38,9 @@ export function story(v, upto) {
   let st = '';
   v.log.slice(0, upto).forEach((e) => {
     if (e.street === 'end') return;
-    if (e.street !== st) { st = e.street; rows.push(el('p', null, el('b', null, `${STREET[st]}　`))); }
+    if (e.street !== st) { st = e.street; rows.push(el('p', null, el('b', null, tr`${STREET[st]}　`))); }
     const me = v.seats.find((s) => s.pos === e.pos);
-    rows.at(-1).append(el('span' + (e.action === 'fold' ? '.dim' : ''), null, `${me?.hero ? 'あなた' : me?.name || SEATS[e.pos]} ${ACTION[e.action]}${e.amount > 0 ? ` ${num(e.amount)}` : ''}`), '　');
+    rows.at(-1).append(el('span' + (e.action === 'fold' ? '.dim' : ''), null, `${me?.hero ? tr('あなた') : me?.name || SEATS[e.pos]} ${ACTION[e.action]}${e.amount > 0 ? ` ${num(e.amount)}` : ''}`), tr('　'));
   });
   return el('div.story', null, rows);
 }
@@ -53,18 +54,18 @@ document.addEventListener('keydown', (e) => {
 /** 数字キーで選び、Enter か Space で次へ進めるようにする */
 export const useKeys = (node, choices, next = null) => { keys = { node, choices, next }; };
 
-/** ドリルを始める。back = 終わった後に戻る先 */
-export function startDrill(root, list, back) {
+/** ドリルを始める。back = 終わった後に戻る先、name = そのボタンの名前 */
+export function startDrill(root, list, back, name = tr('成績と復習に戻る')) {
   const queue = dueCards(list).due.slice(0, SET).map((x) => ({ x }));
   const total = queue.length;
   let right = 0, at = 0;
   const stage = new Stage(), box = el('div.scene', null, stage.box);
   const finish = () => {
     const left = dueCards(list).due.length;
-    root.replaceChildren(el('div.lesson', null, el('h1', null, `復習ドリル: ${total} 問中 ${right} 問正解`),
-      el('p', null, right === total ? '全部、前より良い手を選べました。日をあけて同じ問題を出すので、忘れた頃にもう一度確かめられます。' : '間違えた問題は、明日もう一度出します。正解した問題は、1 日・3 日・7 日・16 日と間をあけて出し直します。'),
-      el('p.dim', null, 'ドリルの正解数は、同じ問題をもう一度解いた結果です。初めての場面での強さとは別なので、成績には入れていません。'),
-      el('div.row', { style: 'margin-top:20px' }, left > 0 && el('button.main', { onclick: () => startDrill(root, list, back) }, `続けて解く (残り ${left} 問)`), el('button' + (left ? '' : '.main'), { onclick: back }, '成績と復習に戻る'))));
+    root.replaceChildren(el('div.lesson', null, el('h1', null, tr`復習ドリル: ${total} 問中 ${right} 問正解`),
+      el('p', null, right === total ? tr('全部、前より良い手を選べました。日をあけて同じ問題を出すので、忘れた頃にもう一度確かめられます。') : tr('間違えた問題は、明日もう一度出します。正解した問題は、1 日・3 日・7 日・16 日と間をあけて出し直します。')),
+      el('p.dim', null, tr('ドリルの正解数は、同じ問題をもう一度解いた結果です。初めての場面での強さとは別なので、成績には入れていません。')),
+      el('div.row', { style: 'margin-top:20px' }, left > 0 && el('button.main', { onclick: () => startDrill(root, list, back, name) }, tr`続けて解く (残り ${left} 問)`), el('button' + (left ? '' : '.main'), { onclick: back }, name))));
     root.scrollTop = 0;
   };
   const ask = () => {
@@ -81,21 +82,21 @@ export function startDrill(root, list, back) {
       buttons[i].classList.add('picked');
       const s = again ? null : note(x.key, ok);
       if (!ok && !again) queue.push({ x, again: true });
-      const next = el('button.main', { onclick: () => { at += 1; ask(); } }, at + 1 < queue.length ? '次の問題へ' : '結果を見る', el('kbd', null, 'Space'));
+      const next = el('button.main', { onclick: () => { at += 1; ask(); } }, at + 1 < queue.length ? tr('次の問題へ') : tr('結果を見る'), el('kbd', null, 'Space'));
       const before = r.choices[r.chosen], repeat = c.action === before.action && Math.abs(c.amount - before.amount) < 0.005;
-      side.replaceChildren(el('h2', null, el('span.' + (ok ? 'good' : 'mistake'), null, ok ? '正解' : '不正解'), `　${actionLabel(c.action, c.amount)} は「${GRADE[g]}」`),
-        el('p', null, ok && repeat ? '前回と同じ手ですが、均衡でも使う手です。' : ok ? `前回は ${actionLabel(before.action, before.amount)} を選び、${r.loss.toFixed(2)}BB 損をしていました。` : repeat ? `前回と同じ間違いです。${loss.toFixed(2)}BB の損になります。` : `前回は ${actionLabel(before.action, before.amount)}。今回の手も ${loss.toFixed(2)}BB の損になります。`),
-        el('p.dim', null, again ? 'さっき間違えた問題の解き直しなので、正解数には数えません。' : s.done ? '間をあけて 5 回続けて正解したので、この問題は卒業です。' : ok ? `次は ${DAYS[s.step - 1]} 日後に出します。` : 'この回の最後と、明日もう一度出します。'),
-        el('div.row', null, next, el('button', { onclick: () => document.dispatchEvent(new CustomEvent('review', { detail: { match: x.match, seq: x.seq, at: x.i, records: true, mode: x.rules.mode } })) }, 'このハンドを卓で見る')),
+      side.replaceChildren(el('h2', null, el('span.' + (ok ? 'good' : 'mistake'), null, ok ? tr('正解') : tr('不正解')), tr`　${actionLabel(c.action, c.amount)} は「${GRADE[g]}」`),
+        el('p', null, ok && repeat ? tr('前回と同じ手ですが、均衡でも使う手です。') : ok ? tr`前回は ${actionLabel(before.action, before.amount)} を選び、${r.loss.toFixed(2)}BB 損をしていました。` : repeat ? tr`前回と同じ間違いです。${loss.toFixed(2)}BB の損になります。` : tr`前回は ${actionLabel(before.action, before.amount)}。今回の手も ${loss.toFixed(2)}BB の損になります。`),
+        el('p.dim', null, again ? tr('さっき間違えた問題の解き直しなので、正解数には数えません。') : s.done ? tr('間をあけて 5 回続けて正解したので、この問題は卒業です。') : ok ? tr`次は ${DAYS[s.step - 1]} 日後に出します。` : tr('この回の最後と、明日もう一度出します。')),
+        el('div.row', null, next, el('button', { onclick: () => document.dispatchEvent(new CustomEvent('review', { detail: { match: x.match, seq: x.seq, at: x.i, records: true, mode: x.rules.mode } })) }, tr('このハンドを卓で見る'))),
         el('hr'), recordView(r));
       useKeys(side, [], next);
       side.scrollIntoView({ block: 'nearest' });
     };
-    side.append(el('h2', null, 'あなたの番です。どうしますか？'),
-      el('p', null, `${me.name} の席、手札 `, high(r.cards).map((c) => pc(c)), `。${foe ? `相手は ${foe.name}。` : ''}`),
-      el('p.dim', null, withTerms(`ポット ${num(r.pot)}BB。前に「${GRADE[r.grade]}」と採点された場面です。`)),
-      el('p.dim', null, '数字キーでも選べます。'));
-    root.replaceChildren(el('div.row', { style: 'justify-content:space-between;margin-bottom:12px' }, el('h1', { style: 'margin:0' }, `復習ドリル　${again ? '解き直し' : `${at + 1} / ${total}`}`), el('button', { onclick: back }, 'やめる')),
+    side.append(el('h2', null, tr('あなたの番です。どうしますか？')),
+      el('p', null, trn`${me.name} の席、手札 ${high(r.cards).map((c) => pc(c))}。${foe ? tr`相手は ${foe.name}。` : ''}`),
+      el('p.dim', null, withTerms(tr`ポット ${num(r.pot)}BB。前に「${GRADE[r.grade]}」と採点された場面です。`)),
+      el('p.dim', null, tr('数字キーでも選べます。')));
+    root.replaceChildren(el('div.row', { style: 'justify-content:space-between;margin-bottom:12px' }, el('h1', { style: 'margin:0' }, tr`復習ドリル　${again ? tr('解き直し') : `${at + 1} / ${total}`}`), el('button', { onclick: back }, tr('やめる'))),
       el('div.split.drill', null, el('div', null, box, story(v, judged(v)[x.i] ?? 0), el('div.acts', null, buttons)), side));
     stage.setup({ ...v, seats: v.seats.map((s) => ({ ...s, stats: undefined })) });
     stage.paint(frames[k]);

@@ -1,5 +1,6 @@
 /* 上げる額を選ぶ操作。1 回で打てる額のボタンと、好きな額を決めるつまみ。
    額はすべて BB で持ち、表示だけを選んだ単位 (BB かチップ) に合わせる。 */
+import { tr } from './i18n.js';
 import { el, num, pct, toast, ACTION } from './common.js';
 
 /** この局面で上げられる額の一覧。決まったサイズ (i = 行動の番号) と、1 回で打てる額を小さい順に並べる */
@@ -20,7 +21,7 @@ export function ratio(view, x) {
   const top = topOf(view);
   if (top > 0) return `×${num(x / top, x / top < 10 ? 1 : 0)}`;
   const p = x / view.pot;
-  const third = [[1 / 3, '1/3 ポット'], [0.5, '1/2 ポット'], [2 / 3, '2/3 ポット'], [1, 'ポット']].find(([k]) => Math.abs(p - k) < 0.02);
+  const third = [[1 / 3, tr('1/3 ポット')], [0.5, tr('1/2 ポット')], [2 / 3, tr('2/3 ポット')], [1, tr('ポット')]].find(([k]) => Math.abs(p - k) < 0.02);
   return third ? third[1] : pct(p, 0);
 }
 
@@ -42,8 +43,8 @@ export function raisePad({ view, money, unit, go, armed }) {
   const verb = topOf(view) > 0 ? 'raise' : 'bet';
   const row = el('div.sizes', null, list.map((s, n) =>
     el('button.size.a-' + (s.a === 'allin' ? 'allin' + (armed ? '.armed' : '') : 'raise'), { onclick: () => go(s), title: `${ACTION[s.a]} ${money(s.x)}` },
-      el('small', null, s.a === 'allin' ? (armed ? 'もう 1 回で' : 'オールイン') : ratio(view, s.x)), el('b', null, s.a === 'allin' && armed ? '確定' : money(s.x)), el('kbd', null, s.a === 'allin' ? 'A' : n + 1))));
-  if (armed) return [el('p.sure', { role: 'status' }, 'オールインでよければ、もう一度押してください (A)。やめる時は、ほかのボタンを選びます。'), row];
+      el('small', null, s.a === 'allin' ? (armed ? tr('もう 1 回で') : tr('オールイン')) : ratio(view, s.x)), el('b', null, s.a === 'allin' && armed ? tr('確定') : money(s.x)), el('kbd', null, s.a === 'allin' ? 'A' : n + 1))));
+  if (armed) return [el('p.sure', { role: 'status' }, tr('オールインでよければ、もう一度押してください (A)。やめる時は、ほかのボタンを選びます。')), row];
   if (!d.raise || d.raise[1] - d.raise[0] < 0.6) return [row];
 
   const [low, high] = d.raise, K = 400;
@@ -55,8 +56,8 @@ export function raisePad({ view, money, unit, go, armed }) {
     memo = { key, to: Math.max(low, Math.min(high, first.x)), touched: false };
   }
   // 小さい額ほど細かく選べるように、目盛りは比率で刻む
-  const slider = el('input', { type: 'range', min: 0, max: K, 'aria-label': '上げる額' });
-  const field = el('input', { type: 'text', inputMode: 'decimal', 'aria-label': '上げる額を数字で入れる' });
+  const slider = el('input', { type: 'range', min: 0, max: K, 'aria-label': tr('上げる額') });
+  const field = el('input', { type: 'text', inputMode: 'decimal', 'aria-label': tr('上げる額を数字で入れる') });
   const mult = el('span.mult');
   const shoot = el('button.go.fire', { onclick: () => fire() });
   const place = () => { slider.value = Math.round((Math.log(memo.to / low) / Math.log(high / low)) * K); };
@@ -64,11 +65,11 @@ export function raisePad({ view, money, unit, go, armed }) {
     const all = memo.to >= high - 0.01;
     mult.textContent = ratio(view, memo.to);
     if (!typing) field.value = unit === 1 ? String(+memo.to.toFixed(memo.touched ? 2 : 1)) : String(Math.round(memo.to * unit));
-    slider.setAttribute('aria-valuetext', `${money(memo.to)}、${ratio(view, memo.to)}`);
+    slider.setAttribute('aria-valuetext', tr`${money(memo.to)}、${ratio(view, memo.to)}`);
     shoot.className = 'go fire a-' + (all ? 'allin' : 'raise');
     // 数字を入れた後にこのボタンを押すと、押した瞬間に入力欄が閉じてここへ来る。中身を作り直すと押したことにならないので、変わった時だけ書き換える
     const face = `${all}${memo.touched}`;
-    if (shoot.dataset.face !== face) shoot.replaceChildren(el('b', null, all ? 'オールイン' : ACTION[verb]), el('kbd', { style: memo.touched ? '' : 'visibility:hidden' }, 'Enter')); // 印の場所は先に空けておき、数字を入れた時に欄がずれないようにする
+    if (shoot.dataset.face !== face) shoot.replaceChildren(el('b', null, all ? tr('オールイン') : ACTION[verb]), el('kbd', { style: memo.touched ? '' : 'visibility:hidden' }, 'Enter')); // 印の場所は先に空けておき、数字を入れた時に欄がずれないようにする
     shoot.dataset.face = face;
   };
   const fire = () => go({ a: memo.to >= high - 0.01 ? 'allin' : verb, x: memo.to, sure: true });
@@ -88,18 +89,18 @@ export function raisePad({ view, money, unit, go, armed }) {
   field.addEventListener('blur', () => {
     if (!memo.touched || !legible()) { field.removeAttribute('aria-invalid'); return show(); }
     const x = Number(field.value.replace(/[,，\s]/g, '')) / unit;
-    if (x > 0 && x < low - 0.005) toast(`ここで上げられる一番小さい額は ${money(low)} なので、${money(low)} にしました`);
-    else if (x > high + 0.005) toast(`出せるのは ${money(high)} までなので、全額にしました`);
+    if (x > 0 && x < low - 0.005) toast(tr`ここで上げられる一番小さい額は ${money(low)} なので、${money(low)} にしました`);
+    else if (x > high + 0.005) toast(tr`出せるのは ${money(high)} までなので、全額にしました`);
     show();
   });
   field.addEventListener('keydown', (e) => { if (e.key !== 'Enter' || e.isComposing) return;
     e.preventDefault(); e.stopPropagation();
     // 読めない数字のまま、前の額で打ってしまわない
-    if (!legible()) { toast(`「${field.value}」は数字として読めません。${money(low)} から ${money(high)} までの額を入れてください`); return field.select(); }
+    if (!legible()) { toast(tr`「${field.value}」は数字として読めません。${money(low)} から ${money(high)} までの額を入れてください`); return field.select(); }
     // 範囲の外の額は、直した額を見せてから、もう一度 Enter で決めてもらう
     const x = Number(field.value.replace(/[,，\s]/g, '')) / unit;
     if (x < low - 0.005 || x > high + 0.005) {
-      toast(`${x < low ? `ここで上げられる一番小さい額は ${money(low)} です` : `出せるのは ${money(high)} までです`}。${money(memo.to)} でよければ、もう一度 Enter を押してください`);
+      toast(tr`${x < low ? tr`ここで上げられる一番小さい額は ${money(low)} です` : tr`出せるのは ${money(high)} までです`}。${money(memo.to)} でよければ、もう一度 Enter を押してください`);
       show();
       return field.select();
     }

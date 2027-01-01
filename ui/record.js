@@ -1,9 +1,10 @@
 /* 対戦の記録。手元の IndexedDB に保存し、どこにも送らない。
    matches = 1 回の対戦、index = ハンドの見出し、views = ハンドの全データ */
+import { tr, trc, lang } from './i18n.js';
 import { matchReport } from './report.js';
 import { el, pc, num, high, store, SEATS, GRADE, STREET, fail, toast } from './common.js';
 
-const FORMAT = { ring: 'リングゲーム', sng: 'S&G', mtt: 'MTT' };
+const FORMAT = { ring: tr('リングゲーム'), sng: 'S&G', mtt: 'MTT' };
 let db = null;
 const open = () => (db ||= new Promise((ok, no) => {
   const r = indexedDB.open('kinko', 1);
@@ -12,7 +13,7 @@ const open = () => (db ||= new Promise((ok, no) => {
     for (const n of ['index', 'views']) r.result.createObjectStore(n, { keyPath: ['match', 'seq'] });
   };
   r.onsuccess = () => ok(r.result);
-  r.onerror = () => { db = null; no(new Error('対戦の記録を開けません')); };
+  r.onerror = () => { db = null; no(new Error(tr('対戦の記録を開けません'))); };
 }));
 const wait = (r) => new Promise((ok, no) => { r.onsuccess = () => ok(r.result); r.onerror = () => no(r.error); });
 const range = (id) => IDBKeyRange.bound([id, 0], [id, Infinity]);
@@ -34,7 +35,7 @@ export async function addHand(match, view, { redo = false, cut = false, hints = 
   const slim = (f, range) => f && { ...f, foe: round(f.foe), eqs: round(f.eqs), evs: f.evs.map((x, i) => (range[i % 169] > 0.005 ? +x.toFixed(2) : 0)) };
   const v = { ...view, save: view.save || save, records: view.records.map((r) => ({ ...r, grid: round(r.grid), range: round(r.range), facts: slim(r.facts, r.range) })) };
   const tx = d.transaction(['matches', 'index', 'views'], 'readwrite');
-  const done = new Promise((ok, no) => { tx.oncomplete = ok; tx.onabort = tx.onerror = () => no(tx.error || new Error('記録できませんでした')); });
+  const done = new Promise((ok, no) => { tx.oncomplete = ok; tx.onabort = tx.onerror = () => no(tx.error || new Error(tr('記録できませんでした'))); });
   const last = await wait(tx.objectStore('index').openKeyCursor(range(match), 'prev'));
   const seq = last ? last.key[1] + 1 : 0;
   const me = view.seats.find((x) => x.hero);
@@ -80,7 +81,7 @@ export async function getMatch(id) {
     wait(d.transaction('index').objectStore('index').getAll(range(id))),
     wait(d.transaction('views').objectStore('views').getAll(range(id))),
   ]);
-  if (!match) throw new Error('記録が見つかりません');
+  if (!match) throw new Error(tr('記録が見つかりません'));
   const by = new Map(views.map((v) => [v.seq, v.view]));
   return { match, hands: heads.filter((h) => by.has(h.seq)).map((h) => ({ ...h, view: by.get(h.seq) })) };
 }
@@ -101,7 +102,7 @@ export async function getHand(match, seq) {
     wait(d.transaction('index').objectStore('index').getAllKeys(range(match))),
     wait(d.transaction('index').objectStore('index').get([match, seq])),
   ]);
-  if (!m || !h) throw new Error('記録が見つかりません');
+  if (!m || !h) throw new Error(tr('記録が見つかりません'));
   return { match: m, seq, view: h.view, seqs: list.map((k) => k[1]), cut: !!head?.cut, redo: !!head?.redo, hints: head?.hints || [] };
 }
 
@@ -127,10 +128,10 @@ export async function dump() {
 export async function load(data, replace) {
   const d = await open(), names = ['matches', 'index', 'views'];
   const tx = d.transaction(names, 'readwrite');
-  const done = new Promise((ok, no) => { tx.oncomplete = ok; tx.onabort = tx.onerror = () => no(tx.error || new Error('記録を書き戻せませんでした')); });
+  const done = new Promise((ok, no) => { tx.oncomplete = ok; tx.onabort = tx.onerror = () => no(tx.error || new Error(tr('記録を書き戻せませんでした'))); });
   try {
     for (const n of names) { if (replace) tx.objectStore(n).clear(); for (const x of data[n]) tx.objectStore(n).put(x); }
-  } catch (e) { tx.abort(); await done.catch(() => {}); throw new Error('ファイルの中身が正しくないので、何も変えませんでした'); }
+  } catch (e) { tx.abort(); await done.catch(() => {}); throw new Error(tr('ファイルの中身が正しくないので、何も変えませんでした')); }
   await done;
 }
 
@@ -142,7 +143,7 @@ async function remove(id) {
   await new Promise((ok, no) => { tx.oncomplete = ok; tx.onerror = () => no(tx.error); });
 }
 
-const when = (t) => new Date(t).toLocaleString('ja-JP', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+const when = (t) => new Date(t).toLocaleString(lang, { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' });
 let picked = null, asking = null, showing = null;
 
 /** メニューから開いた時は、分析ではなく一覧から始める */
@@ -159,16 +160,16 @@ export async function initRecords(root) {
   const real = (m) => of.get(m.id).some((h) => !h.redo && !h.cut);
   const cur = list.find((m) => m.id === picked) || list[0];
   picked = cur?.id;
-  const kind = (m) => `${m.rules.mode === 'real' ? '実践: ' : ''}${m.title || FORMAT[m.rules.format]}　${m.rules.format === 'mtt' ? `${m.rules.entrants} 人` : `${m.rules.players} 人`}・${m.rules.stack}BB`;
+  const kind = (m) => tr`${m.rules.mode === 'real' ? tr('実践: ') : ''}${m.title || FORMAT[m.rules.format]}　${m.rules.format === 'mtt' ? tr`${m.rules.entrants} 人` : tr`${m.rules.players} 人`}・${m.rules.stack}BB`;
   const go = (match, seq, end, at) => document.dispatchEvent(new CustomEvent('review', { detail: { match, seq, end, at, records: true, mode: all.find((m) => m.id === match)?.rules.mode } }));
   if (showing !== null && of.has(showing)) {
     // 実践の分析。ここから卓で見返しても、閉じるとこの分析に戻る
     const id = showing;
-    try { return root.replaceChildren(await matchReport(id, { look: (seq, at) => go(id, seq, false, at), buttons: [el('button.main', { onclick: () => { showing = null; again(); } }, '記録の一覧に戻る')] })); } catch (e) { showing = null; fail(e); }
+    try { return root.replaceChildren(await matchReport(id, { look: (seq, at) => go(id, seq, false, at), buttons: [el('button.main', { onclick: () => { showing = null; again(); } }, tr('記録の一覧に戻る'))] })); } catch (e) { showing = null; fail(e); }
   }
-  root.replaceChildren(el('h1', null, '対戦の記録'),
-    el('p', null, 'ハンドを選ぶと、卓の上で 1 手ずつ見返せます。止めた場面から、そのまま打ち直すこともできます。'),
-    !list.length ? el('p.dim', null, '対戦すると、ハンドごとの記録がここに残ります。') : el('div.log', null,
+  root.replaceChildren(el('h1', null, tr('対戦の記録')),
+    el('p', null, tr('ハンドを選ぶと、卓の上で 1 手ずつ見返せます。止めた場面から、そのまま打ち直すこともできます。')),
+    !list.length ? el('p.dim', null, tr('対戦すると、ハンドごとの記録がここに残ります。')) : el('div.log', null,
       el('div.matches', null, list.map((m) => {
         const hs = of.get(m.id), whole = hs.filter((h) => !h.redo && !h.cut);
         // 省略したハンドで払ったブラインドも、本当の収支に含める
@@ -176,20 +177,20 @@ export async function initRecords(root) {
         const from = m.parent && all.find((x) => x.id === m.parent.match);
         return el('button', { 'aria-pressed': String(m === cur), onclick: () => { picked = m.id; asking = null; again(); } },
           el('b', null, kind(m)), el('span', null, when(m.id)),
-          el('small', null, `${hs.length} ハンド`, m.rules.format === 'ring' && whole.length > 0 && `　合計 ${net >= 0 ? '+' : '−'}${num(Math.abs(net))}BB`, m.parent && `　ハンド ${m.parent.hand} から巻き戻し${from ? ` (元: ${when(from.id)})` : ''}`));
+          el('small', null, tr`${hs.length} ハンド`, m.rules.format === 'ring' && whole.length > 0 && tr`　合計 ${net >= 0 ? '+' : '−'}${num(Math.abs(net))}BB`, m.parent && tr`　ハンド ${m.parent.hand} から巻き戻し${from ? tr` (元: ${when(from.id)})` : ''}`));
       })),
       el('div.panel', null,
         el('div.row', { style: 'justify-content:space-between' }, el('h2', { style: 'margin:0' }, kind(cur)),
           el('div.row', null,
-            !of.get(cur.id).at(-1).finished && el('button.main', { onclick: () => go(cur.id, of.get(cur.id).at(-1).seq, true) }, '続きから打つ'),
-            real(cur) && el('button', { onclick: () => { showing = cur.id; again(); root.scrollTop = 0; } }, '対戦の分析'),
+            !of.get(cur.id).at(-1).finished && el('button.main', { onclick: () => go(cur.id, of.get(cur.id).at(-1).seq, true) }, tr('続きから打つ')),
+            real(cur) && el('button', { onclick: () => { showing = cur.id; again(); root.scrollTop = 0; } }, tr('対戦の分析')),
             asking === cur.id
-              ? [el('button.danger', { onclick: async () => { asking = null; try { await remove(cur.id); toast('記録を削除しました'); } catch (e) { fail(e); } again(); } }, '本当に削除する'), el('button', { onclick: () => { asking = null; again(); } }, 'やめる')]
-              : el('button', { onclick: () => { asking = cur.id; again(); } }, '削除'))),
+              ? [el('button.danger', { onclick: async () => { asking = null; try { await remove(cur.id); toast(tr('記録を削除しました')); } catch (e) { fail(e); } again(); } }, tr('本当に削除する')), el('button', { onclick: () => { asking = null; again(); } }, trc('やめる', '取り消し'))]
+              : el('button', { onclick: () => { asking = cur.id; again(); } }, tr('削除')))),
         el('div.hands', null, [...of.get(cur.id)].reverse().map((h) => el('button', { onclick: () => go(cur.id, h.seq) },
           el('span.dim', null, `${h.hand}`), el('span', null, h.name), el('span', null, high(h.cards).map((c) => pc(c))),
           el('span.b', null, h.board.map((c) => pc(c))),
-          el('span.' + (h.grade || 'dim'), null, h.grade ? GRADE[h.grade] : '判断なし'),
-          el('span.dim', { title: h.idle < -0.005 ? 'このハンドの前に自動で降りた分の、ブラインドとアンティ' : '' }, h.cut ? `${STREET[h.street]}で中断` : h.redo ? '打ち直し' : h.idle < -0.005 && cur.rules.format === 'ring' ? `省略分 −${num(-h.idle)}` : ''),
+          el('span.' + (h.grade || 'dim'), null, h.grade ? GRADE[h.grade] : tr('判断なし')),
+          el('span.dim', { title: h.idle < -0.005 ? tr('このハンドの前に自動で降りた分の、ブラインドとアンティ') : '' }, h.cut ? tr`${STREET[h.street]}で中断` : h.redo ? tr('打ち直し') : h.idle < -0.005 && cur.rules.format === 'ring' ? tr`省略分 −${num(-h.idle)}` : ''),
           el('b' + (h.net === null ? '.dim' : h.net >= 0 ? '.plus' : '.minus'), null, h.net === null ? '—' : `${h.net >= 0 ? '+' : '−'}${num(Math.abs(h.net))}BB`)))))));
 }

@@ -1812,7 +1812,7 @@ dependencies = [
 
 [[package]]
 name = "kinko"
-version = "0.1.6"
+version = "0.1.7"
 dependencies = [
  "kinko-engine",
  "serde",
@@ -1825,7 +1825,7 @@ dependencies = [
 
 [[package]]
 name = "kinko-engine"
-version = "0.1.6"
+version = "0.1.7"
 dependencies = [
  "rayon",
  "serde",
